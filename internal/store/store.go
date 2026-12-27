@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/peanut-hs/peanut/internal/fsinfo"
 	_ "modernc.org/sqlite"
 )
 
@@ -22,13 +23,24 @@ const (
 )
 
 type Store struct {
-	db   *sql.DB
-	root string // <data>/store
+	db          *sql.DB
+	root        string // <data>/store
+	fs          fsinfo.Info
+	journalMode string
 }
 
 // Open opens (creating if needed) the object store rooted at
-// <data>/store with its SQLite index at <data>/meta.sqlite.
+// <data>/store with its SQLite index at <data>/meta.sqlite. The data dir
+// may sit on any POSIX mount (local disk, network share, USB, VM shared
+// folder); the SQLite journal mode is chosen from the detected
+// filesystem.
 func Open(dataDir string) (*Store, error) {
+	return OpenWith(dataDir, "")
+}
+
+// OpenWith is Open with an explicit SQLite journal mode override
+// ("WAL", "DELETE", "TRUNCATE", "MEMORY"); empty = auto-detect.
+func OpenWith(dataDir, journalOverride string) (*Store, error) {
 	s := &Store{root: filepath.Join(dataDir, "store")}
 	for _, d := range []string{s.root, filepath.Join(dataDir, "work")} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
@@ -44,9 +56,25 @@ func Open(dataDir string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	s.fs, _ = fsinfo.Detect(dataDir)
+	mode := fsinfo.JournalModeFor(s.fs.FSType)
+	if journalOverride != "" {
+		mode = strings.ToUpper(journalOverride)
+	}
+	if _, err := db.Exec("PRAGMA journal_mode=" + mode); err != nil {
+		db.Close()
+		return nil, err
+	}
 	s.db = db
+	s.journalMode = mode
 	return s, nil
 }
+
+// FS reports the detected underlying filesystem and the SQLite journal
+// mode in use (storage independence, D6: the store is a POSIX path, so
+// the mount may be local disk, a network share, USB media, or a VM shared
+// folder).
+func (s *Store) FS() (fsinfo.Info, string) { return s.fs, s.journalMode }
 
 var schema = `
 CREATE TABLE IF NOT EXISTS objects (

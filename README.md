@@ -8,8 +8,11 @@ recovery over the LAN. A modern recreation of Windows Home Server 2011.
 
 1. **Global deduplication** - one copy of identical data across the whole
    household, not one copy per machine.
-2. **Storage independence** - the engine needs only POSIX directories and
-   SQLite. ZFS or LVM are optional storage backends, never required.
+2. **Storage independence** - the store can live on any POSIX path: a
+   local disk or folder, a shared SMB drive, a USB stick (ext/NTFS/FAT32),
+   or a shared VM folder. The engine detects the filesystem, adapts its
+   SQLite journal mode to match, and reports it in the health endpoint.
+   ZFS, LVM and the rest are just one more allowed substrate.
 3. **Recovery independence** - a machine can be restored with no internet,
    no cloud, and no working copy of its original OS.
 

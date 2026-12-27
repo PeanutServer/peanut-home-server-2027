@@ -59,6 +59,16 @@ centralized management, and complete bare-metal recovery over the LAN.
     main @ 857b368. Commit identity: PeanutServer (noreply email) -
     NO agent/hermes/ai fingerprints in tree (only "AI administration" =
     user's own Phase 8 name in roadmap).
+- 2026-12-27: Three architectural principles LOCKED (DESIGN.md D6):
+  global dedup, storage independence (ANY POSIX path: local disk, SMB
+  share, USB ext/NTFS/FAT32, VM shared folder - user-clarified scope),
+  recovery independence. Storage independence now machine-enforced:
+  internal/fsinfo detects the mount (/proc/mounts + statfs fallback),
+  store auto-picks SQLite journal mode (WAL local / DELETE on
+  network+FUSE), /api/health reports store_fs + mountpoint + journal
+  mode + warnings, conformance test bans backend names outside
+  internal/fsinfo. Verified live: ext4 -> WAL, health JSON correct.
+  15 tests green.
 - 2026-12-27: GitHub auth = classic PAT for user PeanutServer (gh CLI,
   token in ~/.config/gh/hosts.yml on this box). gh auth setup-git done.
 
@@ -66,7 +76,7 @@ centralized management, and complete bare-metal recovery over the LAN.
 
 - STATUS.md - this file
 - DESIGN.md - design doc: decisions D1-D4 (stack, storage layout, install, ports)
-- cmd/peanutd, cmd/peanut, internal/{config,store,api} - code
+- cmd/peanutd, cmd/peanut, internal/{config,store,api,fsinfo} - code
 - install.sh, peanutd.service, peanut-health.{service,timer} - deployment
 
 ## Run / deploy steps

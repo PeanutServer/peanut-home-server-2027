@@ -14,6 +14,10 @@ type Config struct {
 	Hostname      string `toml:"hostname"`
 	TLS           *bool  `toml:"tls"`
 	HighWaterMark float64 `toml:"high_water_mark"`
+	// SQLiteJournalMode overrides the auto-detected journal mode
+	// ("" = auto: WAL on local disks, rollback journal on network or
+	// user-space mounts). See internal/fsinfo.
+	SQLiteJournalMode string `toml:"sqlite_journal_mode"`
 }
 
 func Default() *Config {

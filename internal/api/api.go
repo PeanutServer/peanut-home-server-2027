@@ -58,6 +58,10 @@ type healthPayload struct {
 	DiskTotal   int64    `json:"disk_total"`
 	HighWater   float64  `json:"high_water_mark"`
 	Alerts      []string `json:"alerts"`
+	Warnings    []string `json:"warnings"`
+	StoreFS     string   `json:"store_fs"`
+	Mountpoint  string   `json:"store_mountpoint"`
+	JournalMode string   `json:"journal_mode"`
 	IntegrityOK bool     `json:"integrity_ok"`
 }
 
@@ -120,6 +124,11 @@ func (s *Server) routes() {
 		// statfs on the data dir
 		st, err := statfs(s.cfg.DataDir)
 		alerts := []string{}
+		warnings := []string{}
+		fsInfo, journalMode := s.store.FS()
+		if w := fsInfo.Warning(); w != "" {
+			warnings = append(warnings, fmt.Sprintf("store on %s (%s): %s", fsInfo.FSType, fsInfo.Mountpoint, w))
+		}
 		ok := true
 		integrity, ierr := s.store.Integrity()
 		iok := ierr == nil && integrity == "ok"
@@ -145,10 +154,15 @@ func (s *Server) routes() {
 		if len(alerts) == 0 {
 			alerts = []string{}
 		}
+		if len(warnings) == 0 {
+			warnings = []string{}
+		}
 		writeJSON(w, healthPayload{
 			OK: ok, StoreBytes: bytes,
 			DiskFree: usage.free, DiskTotal: usage.total,
 			HighWater: s.cfg.HighWaterMark, Alerts: alerts,
+			Warnings: warnings, StoreFS: fsInfo.FSType,
+			Mountpoint: fsInfo.Mountpoint, JournalMode: journalMode,
 			IntegrityOK: iok,
 		})
 	})

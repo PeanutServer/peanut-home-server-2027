@@ -29,7 +29,7 @@ func main() {
 		cfg.DataDir = "data"
 	}
 
-	st, err := store.Open(cfg.DataDir)
+	st, err := store.OpenWith(cfg.DataDir, cfg.SQLiteJournalMode)
 	if err != nil {
 		log.Fatalf("store: %v", err)
 	}

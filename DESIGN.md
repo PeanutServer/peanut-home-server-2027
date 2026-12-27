@@ -81,6 +81,30 @@ server dependency. Three layers, all served by the same binary:
 Why NOT a desktop GUI installed on the server: forces X11/Wayland + GUI
 toolkit on a headless box (dependency creep, contradicts "any stock Ubuntu
 server"), and the household admin surface is the browser anyway.
+## D6 - Locked architectural principles (2026-12-27, user-locked)
+
+1. **Global deduplication** - one copy of identical data across the whole
+   household, not one copy per machine. Enforced by content addressing:
+   same bytes from any machine = same sha256 object id = one on-disk copy.
+   Proof: store tests (dedup/verify) + live e2e (two machines, one copy).
+2. **Storage independence** - the store location may be ANY POSIX path:
+   a local disk or folder, a shared SMB drive, a USB stick (ext/NTFS/
+   FAT32), or a shared VM folder (VirtualBox/VMware). The engine never
+   opens a block device. `internal/fsinfo` detects the mount (longest
+   match in /proc/mounts, statfs magic fallback), picks the SQLite
+   journal mode (WAL on local disks, rollback journal on network/FUSE
+   mounts where POSIX locking is less reliable), and surfaces
+   `store_fs` / `store_mountpoint` / `journal_mode` + warnings in
+   /api/health. Machine-checked: TestStorageIndependence... forbids
+   backend names outside internal/fsinfo (config override:
+   `sqlite_journal_mode`). ZFS/LVM are one more allowed substrate,
+   never a requirement.
+3. **Recovery independence** - the server can restore a machine with no
+   internet, no cloud, and no working copy of the original OS: LAN
+   HTTP(S) only, self-signed CA pinned at enroll (D4 - no public CA
+   needed, no internet needed), recovery bundle self-contained (Phase 5).
+   Requirement locked now; the restore endpoint proves it next.
+
 ## D4 - Ports/protocol (Phase 1)
 
 - 9465/tcp: HTTP(S) API + dashboard (bind 0.0.0.0).
