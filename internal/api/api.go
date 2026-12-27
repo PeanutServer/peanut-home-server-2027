@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/subtle"
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
@@ -18,27 +19,36 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
+	"sync"
 	"time"
 
+	"github.com/peanut-hs/peanut/internal/auth"
 	"github.com/peanut-hs/peanut/internal/config"
 	"github.com/peanut-hs/peanut/internal/store"
 )
 
 type Server struct {
-	store  *store.Store
-	cfg    *config.Config
-	start  time.Time
-	mux    *http.ServeMux
+	store *store.Store
+	cfg   *config.Config
+	start time.Time
+	mux   *http.ServeMux
+	// mu guards sessions: admin login tokens (in-memory, dropped on
+	// restart — the dashboard re-logs in, which is fine on a LAN).
+	mu       sync.Mutex
+	sessions map[string]time.Time
 }
 
 func New(st *store.Store, cfg *config.Config) *Server {
-	s := &Server{store: st, cfg: cfg, start: time.Now(), mux: http.NewServeMux()}
+	s := &Server{store: st, cfg: cfg, start: time.Now(), mux: http.NewServeMux(),
+		sessions: map[string]time.Time{}}
 	s.routes()
 	return s
 }
 
 type statusPayload struct {
 	Version    string            `json:"version"`
+	Shell      string            `json:"shell"`
 	Hostname   string            `json:"hostname"`
 	UptimeSecs int64             `json:"uptime_secs"`
 	Store      storeStats        `json:"store"`
@@ -95,7 +105,7 @@ func (s *Server) routes() {
 			http.Error(w, err.Error(), 500)
 			return
 		}
-		writeJSON(w, map[string]string{"id": id, "name": req.Name, "token": hex.EncodeToString(tok)})
+		writeJSON(w, http.StatusOK, map[string]string{"id": id, "name": req.Name, "token": hex.EncodeToString(tok)})
 	})
 	s.mux.HandleFunc("/api/status", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
@@ -106,8 +116,9 @@ func (s *Server) routes() {
 		bytes, _ := s.store.ObjectBytes()
 		machines, _ := s.store.MachineCount()
 		files, _ := s.store.FileCount()
-		writeJSON(w, statusPayload{
+		writeJSON(w, http.StatusOK, statusPayload{
 			Version:    s.cfg.Version(),
+			Shell:      s.cfg.ShellName,
 			Hostname:   s.cfg.Hostname,
 			UptimeSecs: int64(time.Since(s.start).Seconds()),
 			Store: storeStats{Objects: objects, Bytes: bytes,
@@ -157,7 +168,7 @@ func (s *Server) routes() {
 		if len(warnings) == 0 {
 			warnings = []string{}
 		}
-		writeJSON(w, healthPayload{
+		writeJSON(w, http.StatusOK, healthPayload{
 			OK: ok, StoreBytes: bytes,
 			DiskFree: usage.free, DiskTotal: usage.total,
 			HighWater: s.cfg.HighWaterMark, Alerts: alerts,
@@ -186,15 +197,133 @@ func (s *Server) routes() {
 		for _, x := range machines {
 			out = append(out, m{ID: x.ID, Name: x.Name, OS: x.OS, Created: x.Created})
 		}
-		writeJSON(w, out)
+		writeJSON(w, http.StatusOK, out)
+	})
+	s.mux.HandleFunc("/api/login", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method", http.StatusMethodNotAllowed)
+			return
+		}
+		if s.cfg.AdminUser == "" || s.cfg.AdminHash == "" {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+				"error": "admin not configured (answer the admin login/password questions at install)",
+			})
+			return
+		}
+		var req struct {
+			User     string `json:"user"`
+			Password string `json:"password"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad json"})
+			return
+		}
+		userOK := subtle.ConstantTimeCompare([]byte(req.User), []byte(s.cfg.AdminUser)) == 1
+		passOK := auth.VerifyPassword(s.cfg.AdminHash, req.Password)
+		if !userOK || !passOK {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "wrong login or password"})
+			return
+		}
+		tok := make([]byte, 16)
+		if _, err := rand.Read(tok); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		token := hex.EncodeToString(tok)
+		now := time.Now()
+		s.mu.Lock()
+		s.sessions[token] = now.Add(24 * time.Hour)
+		for t, exp := range s.sessions {
+			if now.After(exp) {
+				delete(s.sessions, t)
+			}
+		}
+		s.mu.Unlock()
+		writeJSON(w, http.StatusOK, map[string]string{"token": token, "user": s.cfg.AdminUser})
+	})
+	s.mux.HandleFunc("/api/ca", func(w http.ResponseWriter, r *http.Request) {
+		// The self-signed CA is public: clients pin it at enroll
+		// (D4/D7 — no public CA, no internet needed).
+		if r.Method != http.MethodGet {
+			http.Error(w, "method", http.StatusMethodNotAllowed)
+			return
+		}
+		data, err := os.ReadFile(caCert)
+		if err != nil {
+			http.Error(w, "CA not generated yet", http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/x-pem-file")
+		w.Write(data)
+	})
+	s.mux.HandleFunc("/api/pool/browse", func(w http.ResponseWriter, r *http.Request) {
+		// Folder browser for choosing where the storage pool lives
+		// (or adding folders to it) from the web dashboard: list
+		// directories with free/total so the admin can see what is
+		// actually on each disk before picking.
+		if r.Method != http.MethodGet {
+			http.Error(w, "method", http.StatusMethodNotAllowed)
+			return
+		}
+		path := r.URL.Query().Get("path")
+		if path == "" {
+			path = "/"
+		}
+		path = filepath.Clean(path)
+		st, err := os.Stat(path)
+		if err != nil || !st.IsDir() {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "not a directory: " + path})
+			return
+		}
+		entries, err := os.ReadDir(path)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		type dirEntry struct {
+			Name    string `json:"name"`
+			Path    string `json:"path"`
+			Free    int64  `json:"free"`
+			Total   int64  `json:"total"`
+			ModTime int64  `json:"mod_time"`
+		}
+		dirs := []dirEntry{}
+		for _, e := range entries {
+			if !e.IsDir() {
+				continue
+			}
+			full := filepath.Join(path, e.Name())
+			info, ierr := e.Info()
+			if ierr != nil {
+				continue // broken symlink
+			}
+			var free, total int64
+			if fs, ferr := statfs(full); ferr == nil {
+				free = int64(fs.Bavail * fs.Bsize)
+				total = int64(fs.Blocks * fs.Bsize)
+			}
+			dirs = append(dirs, dirEntry{Name: e.Name(), Path: full, Free: free, Total: total, ModTime: info.ModTime().Unix()})
+			if len(dirs) >= 500 {
+				break
+			}
+		}
+		sort.Slice(dirs, func(i, j int) bool { return dirs[i].Name < dirs[j].Name })
+		parent := ""
+		if path != "/" {
+			parent = filepath.Dir(path)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"path": path, "parent": parent, "dirs": dirs,
+		})
 	})
 	s.mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintln(w, "ok")
 	})
 }
 
-func writeJSON(w http.ResponseWriter, v any) {
+func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
 	json.NewEncoder(w).Encode(v)
 }
 
@@ -245,7 +374,10 @@ func EnsureCerts(cfg *config.Config) (certFile, keyFile string, err error) {
 		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		DNSNames:     []string{cfg.Hostname, "localhost"},
-		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
+		// 127.0.0.1 + every LAN IPv4: clients reach the Shell by
+		// whatever address they know (IP or name). If the machine's
+		// IP changes, the certs dir is the documented refresh point.
+		IPAddresses: append([]net.IP{net.ParseIP("127.0.0.1")}, lanIPs()...),
 	}
 	caPub, err := x509.ParseCertificate(caDER)
 	if err != nil {
@@ -255,16 +387,16 @@ func EnsureCerts(cfg *config.Config) (certFile, keyFile string, err error) {
 	if err != nil {
 		return "", "", err
 	}
-	if err := writePEM(caCert, "CERTIFICATE", caDER); err != nil {
+	if err := writePEM(caCert, "CERTIFICATE", caDER, 0o644); err != nil {
 		return "", "", err
 	}
-	if err := writePEM(caKey, "EC PRIVATE KEY", mustECKeyDER(caKeyPub)); err != nil {
+	if err := writePEM(caKey, "EC PRIVATE KEY", mustECKeyDER(caKeyPub), 0o600); err != nil {
 		return "", "", err
 	}
-	if err := writePEM(certFile, "CERTIFICATE", srvDER); err != nil {
+	if err := writePEM(certFile, "CERTIFICATE", srvDER, 0o644); err != nil {
 		return "", "", err
 	}
-	if err := writePEM(keyFile, "EC PRIVATE KEY", mustECKeyDER(srvKey)); err != nil {
+	if err := writePEM(keyFile, "EC PRIVATE KEY", mustECKeyDER(srvKey), 0o600); err != nil {
 		return "", "", err
 	}
 	log.Printf("generated self-signed certs in %s", dir)
@@ -301,13 +433,43 @@ func displayAddr(addr string) string {
 	return addr
 }
 
+// lanIPs returns the machine's non-loopback IPv4 addresses.
+func lanIPs() []net.IP {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return nil
+	}
+	var out []net.IP
+	for _, ifc := range ifaces {
+		if ifc.Flags&net.FlagUp == 0 || ifc.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addrs, err := ifc.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, a := range addrs {
+			cn, isNet := a.(*net.IPNet)
+			if !isNet {
+				continue
+			}
+			v4 := cn.IP.To4()
+			if v4 == nil || v4.IsLoopback() || v4.IsLinkLocalUnicast() {
+				continue
+			}
+			out = append(out, v4)
+		}
+	}
+	return out
+}
+
 func fileExists(p string) bool {
 	_, err := os.Stat(p)
 	return err == nil
 }
 
-func writePEM(path, blockType string, der []byte) error {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+func writePEM(path, blockType string, der []byte, mode os.FileMode) error {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
 	if err != nil {
 		return err
 	}

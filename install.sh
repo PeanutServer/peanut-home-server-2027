@@ -1,11 +1,18 @@
 #!/usr/bin/env bash
 # Peanut Home Server - installer for any stock Ubuntu server (22.04+).
 # Idempotent: re-run upgrades the binary, never touches the store.
+#
+# The installer is a short questionnaire:
+#   1. name this Shell (the server where all backups are held)
+#   2. admin login + password (for the web dashboard)
+#   3. where backups are stored (local disk, SMB share, USB, VM folder)
+#
+# Non-interactive: set PEANUT_SHELL_NAME / PEANUT_ADMIN_USER /
+# PEANUT_ADMIN_PASS / PEANUT_DATA_DIR, or run with --yes (defaults).
 set -euo pipefail
 
 BIN_DIR=/opt/peanut
 CONF_DIR=/etc/peanut
-DATA_DIR=/var/lib/peanut
 USER=peanut
 SRC_DIR="$(cd "$(dirname "$0")" && pwd)"
 
@@ -13,75 +20,226 @@ log() { echo "[peanut-install] $*"; }
 
 [ "$(id -u)" = 0 ] || { echo "run as root (sudo)"; exit 1; }
 
+YES=0
+[ "${1:-}" = "--yes" ] && YES=1
+
 log "user/group"
-id -u $USER &>/dev/null || useradd --system --home "$DATA_DIR" --shell /usr/sbin/nologin $USER
+id -u $USER &>/dev/null || useradd --system --home /var/lib/peanut --shell /usr/sbin/nologin $USER
 
 log "binary"
-if [ -f "$SRC_DIR/peanutd" ]; then
-  install -m 0755 -o root -g root "$SRC_DIR/peanutd" "$BIN_DIR/peanutd"
-  install -m 0755 -o root -g root "$SRC_DIR/peanut"   "$BIN_DIR/peanut"
-elif [ -d "$SRC_DIR/bin" ]; then
-  install -m 0755 "$SRC_DIR/bin/peanutd" "$BIN_DIR/peanutd"
-  install -m 0755 "$SRC_DIR/bin/peanut"  "$BIN_DIR/peanut"
-else
-  log "building from source (needs go)"
-  (cd "$SRC_DIR" && go build -o "$BIN_DIR/peanutd" ./cmd/peanutd && go build -o "$BIN_DIR/peanut" ./cmd/peanut)
-fi
-chown root:root "$BIN_DIR/peanutd" "$BIN_DIR/peanut"
+# go may live outside the sudo-restricted PATH
+command -v go &>/dev/null || PATH="$PATH:/usr/local/go/bin:$HOME/go/bin"
+command -v go &>/dev/null || { echo "go toolchain needed (apt install golang-go or /usr/local/go)"; exit 1; }
+cd "$SRC_DIR"
+go build -trimpath -ldflags "-s -w" -o "$BIN_DIR/peanutd.tmp" ./cmd/peanutd
+go build -trimpath -ldflags "-s -w" -o "$BIN_DIR/peanut.tmp"   ./cmd/peanut
+mkdir -p /usr/local/bin
+install -m 0755 "$BIN_DIR/peanutd.tmp" "$BIN_DIR/peanutd"
+install -m 0755 "$BIN_DIR/peanut.tmp"  "$BIN_DIR/peanut"
+install -m 0755 "$BIN_DIR/peanut" /usr/local/bin/peanut
+rm -f "$BIN_DIR/peanutd.tmp" "$BIN_DIR/peanut.tmp"
 
+# ---------------------------------------------------------------
+# storage candidates: local disk, network shares, USB, VM folders
+# ---------------------------------------------------------------
+declare -a CAND_PATH=()
+declare -a CAND_LABEL=()
+add_cand() { # path label
+  local p
+  for p in ${CAND_PATH[@]+"${CAND_PATH[@]}"}; do [ "$p" = "$1" ] && return; done
+  CAND_PATH+=("$1"); CAND_LABEL+=("$2")
+}
+
+add_cand "/var/lib/peanut" "system disk (default)"
+
+# mounted, non-system filesystems
+while read -r dev mnt fstype; do
+  case "$mnt" in
+    /|/boot|/boot/*|/snap*|/var/snap*|/dev/*|/sys/*|/proc/*|/run/lock|/run/credentials*|/var/lib/snapd*) continue ;;
+  esac
+  case "$fstype" in
+    squashfs|tmpfs|devtmpfs|overlay|proc|sysfs|cgroup*|mqueue|hugetlbfs|debugfs|tracefs|securityfs|pstore|autofs|binfmt_misc|rpc_pipefs|nsfs) continue ;;
+  esac
+  [ -d "$mnt" ] || continue # skip bind-mounted files (/etc/hosts etc.)
+  label="disk ($fstype)"
+  case "$fstype" in
+    cifs|smb*)     label="network share ($fstype)" ;;
+    nfs4|nfs3|nfs) label="network share ($fstype)" ;;
+    vboxsf|vmhgfs) label="VM shared folder" ;;
+    ntfs3|ntfs|exfat) label="Windows-formatted (USB?)" ;;
+    vfat)          label="FAT32 (USB?)" ;;
+  esac
+  add_cand "$mnt" "$label"
+done < <(awk 'NF>=3 {print $1" "$2" "$3}' /proc/mounts)
+
+# unmounted disks with a filesystem
+if command -v lsblk &>/dev/null; then
+  while read -r name size fstype; do
+    [ -n "${fstype:-}" ] || continue
+    [ "$fstype" = "iso9660" ] && continue
+    add_cand "/dev/$name" "$size $fstype (unmounted)"
+  done < <(lsblk -dnbo NAME,SIZE,FSTYPE 2>/dev/null)
+fi
+
+# ZFS: use rpool/peanut if it exists, create it if ZFS is on the host
+if command -v zfs &>/dev/null; then
+  if zfs list -H -o name 2>/dev/null | grep -q '^rpool/peanut$'; then
+    add_cand "$(zfs get -H -o value mountpoint rpool/peanut)" "ZFS dataset rpool/peanut (checksums + snapshots)"
+  elif zfs create -o quota=0 rpool/peanut 2>/dev/null; then
+    add_cand "$(zfs get -H -o value mountpoint rpool/peanut)" "ZFS dataset rpool/peanut (checksums + snapshots, just created)"
+  fi
+fi
+
+# ---------------------------------------------------------------
+# the questionnaire
+# ---------------------------------------------------------------
+SHELL_NAME="${PEANUT_SHELL_NAME:-$(hostname)}"
+ADMIN_USER="${PEANUT_ADMIN_USER:-admin}"
+ADMIN_PASS="${PEANUT_ADMIN_PASS:-}"
+DATA_DIR="${PEANUT_DATA_DIR:-}"
+
+if [ "$YES" = "0" ] && [ -t 0 ]; then
+  echo
+  echo "=============================================================="
+  echo " Peanut Home Server 2027 - Shell setup"
+  echo "=============================================================="
+  echo
+  echo "A Shell is this server: it is where all of your backups are held"
+  echo "and where administration takes place. Each backed-up machine is a"
+  echo "nut - later, on that machine you run 'peanut enroll', name the nut,"
+  echo "and it joins this Shell."
+  echo
+  read -r -p "What would you like to call this Shell, where all of your backups are held, and administration takes place? [$SHELL_NAME] " ans
+  [ -n "$ans" ] && SHELL_NAME="$ans"
+  read -r -p "Admin login (for the web dashboard on this server): [$ADMIN_USER] " ans
+  [ -n "$ans" ] && ADMIN_USER="$ans"
+  read -r -s -p "Admin password: " ans; echo
+  P1="$ans"
+  read -r -s -p "Admin password (again): " ans; echo
+  if [ "$P1" != "$ans" ]; then echo "passwords do not match"; exit 1; fi
+  [ -n "$P1" ] || { echo "password must not be empty"; exit 1; }
+  ADMIN_PASS="$P1"
+  echo
+  echo "Where should this Shell hold backups? Storage is independent - a"
+  echo "local disk, an SMB share, a USB drive, or a VM shared folder all"
+  echo "work; the engine adapts to the filesystem underneath."
+  echo
+  for i in "${!CAND_PATH[@]}"; do
+    printf "  %d. %-30s %s\n" "$((i+1))" "${CAND_PATH[$i]}" "${CAND_LABEL[$i]}"
+  done
+  echo
+  read -r -p "Pick a number (or type any path): [1] " ans
+  if [ -n "$ans" ]; then
+    if [[ "$ans" =~ ^[0-9]+$ ]] && [ "$ans" -ge 1 ] && [ "$ans" -le ${#CAND_PATH[@]} ]; then
+      DATA_DIR="${CAND_PATH[$((ans-1))]}"
+    else
+      DATA_DIR="$ans"
+    fi
+  fi
+fi
+
+[ -n "$DATA_DIR" ] || DATA_DIR="/var/lib/peanut"
+
+# a raw device was picked: mount it (persistently) and use the mountpoint
+if [[ "$DATA_DIR" == /dev/* ]]; then
+  MNT="/mnt/peanut-$(basename "$DATA_DIR")"
+  log "mounting $DATA_DIR at $MNT"
+  mkdir -p "$MNT"
+  mount "$DATA_DIR" "$MNT" || { echo "mount failed"; exit 1; }
+  UUID=$(blkid -s UUID -o value "$DATA_DIR" 2>/dev/null || true)
+  if [ -n "$UUID" ] && ! grep -q " $MNT " /etc/fstab; then
+    echo "UUID=$UUID $MNT auto defaults 0 2" >> /etc/fstab
+    log "added $MNT to /etc/fstab"
+  fi
+  DATA_DIR="$MNT"
+fi
+[ -d "$DATA_DIR" ] || mkdir -p "$DATA_DIR"
+
+# ---------------------------------------------------------------
+# config
+# ---------------------------------------------------------------
 log "config"
 mkdir -p "$CONF_DIR" "$DATA_DIR"
+if [ -n "$ADMIN_PASS" ]; then
+  ADMIN_HASH=$(printf '%s' "$ADMIN_PASS" | "$BIN_DIR/peanutd" admin-hash)
+else
+  ADMIN_HASH=""
+fi
 if [ ! -f "$CONF_DIR/peanut.toml" ]; then
   cat > "$CONF_DIR/peanut.toml" <<EOF
 # Peanut Home Server configuration
 listen = ":9465"
 data_dir = "$DATA_DIR"
 hostname = "$(hostname)"
+shell_name = "$SHELL_NAME"
+admin_user = "$ADMIN_USER"
+admin_hash = "$ADMIN_HASH"
 tls = true
 high_water_mark = 0.9
 EOF
-  log "wrote $CONF_DIR/peanut.toml"
+  log "wrote $CONF_DIR/peanut.toml (shell: $SHELL_NAME)"
 else
-  log "kept existing $CONF_DIR/peanut.toml"
+  log "kept existing $CONF_DIR/peanut.toml (edit shell_name/admin_* there if needed)"
 fi
 
+# ---------------------------------------------------------------
+# storage pool: data_dir is the pool location; the dashboard's folder
+# browser (/api/pool/browse) can add/point at folders later
+# ---------------------------------------------------------------
 log "storage pool"
-# ZFS recommended (checksums + snapshots); LVM/fallback = plain dir.
-# The engine only needs the mounted POSIX dir under DATA_DIR.
-if zfs list -H -o name 2>/dev/null | grep -q '^rpool/peanut$'; then
-  log "using existing zfs dataset rpool/peanut"
-elif command -v zfs &>/dev/null; then
-  if zfs create -o quota=0 rpool/peanut 2>/dev/null; then
-    log "created zfs dataset rpool/peanut (set quota: zfs set quota=2T rpool/peanut)"
-    # mount it under DATA_DIR if not already
-    zfs mount rpool/peanut 2>/dev/null || true
-  fi
-else
-  log "no zfs on this box - using plain directory $DATA_DIR (LVM/md underneath optional)"
-fi
 mkdir -p "$DATA_DIR/store" "$DATA_DIR/work" "$CONF_DIR/certs"
 chown -R $USER:$USER "$DATA_DIR"
-install -m 0640 -o root -g $USER /dev/null "$CONF_DIR/certs/.keep" 2>/dev/null || true
 chmod 0750 "$CONF_DIR/certs"; chown root:$USER "$CONF_DIR/certs"
 
+# ---------------------------------------------------------------
+# systemd
+# ---------------------------------------------------------------
 log "systemd"
-install -m 0644 "$SRC_DIR/peanutd.service" /etc/systemd/system/peanutd.service
-install -m 0644 "$SRC_DIR/peanut-health.service" /etc/systemd/system/peanut-health.service
-install -m 0644 "$SRC_DIR/peanut-health.timer" /etc/systemd/system/peanut-health.timer
-systemctl daemon-reload
+cat > /etc/systemd/system/peanutd.service <<'EOF'
+[Unit]
+Description=Peanut Home Server (Shell)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=peanut
+Group=peanut
+ExecStart=/opt/peanut/peanutd --config /etc/peanut/peanut.toml
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
+EOF
+if [ -d /run/systemd/system ]; then
+  systemctl daemon-reload
+  systemctl enable --now peanutd
+  sleep 1
+  systemctl is-active --quiet peanutd
+else
+  log "no systemd (container?) - starting peanutd directly"
+  touch /var/log/peanutd.log
+  chown $USER:$USER /var/log/peanutd.log
+  su -s /bin/sh $USER -c "cd / && setsid nohup $BIN_DIR/peanutd --config $CONF_DIR/peanut.toml </dev/null >>/var/log/peanutd.log 2>&1 &"
+  sleep 1
+fi
 
 log "selftest"
-systemctl restart peanutd
-sleep 1
-systemctl --no-pager --lines=5 status peanutd || { log "FAILED - see journalctl -u peanutd"; exit 1; }
-"$BIN_DIR/peanut" health --server https://127.0.0.1:9465 --ca "$DATA_DIR/certs/ca.crt"   || "$BIN_DIR/peanut" health --server https://127.0.0.1:9465 --insecure
+ok=""
+for _ in $(seq 1 15); do
+  out=$("$BIN_DIR/peanut" health --server https://127.0.0.1:9465 --insecure 2>/dev/null || true)
+  case "$out" in
+    *'"ok": true'*|*'"ok":true'*) ok=1; break ;;
+  esac
+  sleep 1
+done
+[ -n "$ok" ] || { echo "health check failed:"
+  journalctl -u peanutd -n 20 --no-pager 2>/dev/null || tail -20 /var/log/peanutd.log; exit 1; }
 
-systemctl enable --now peanutd
-systemctl enable --now peanut-health.timer
-
-IP=$(hostname -I 2>/dev/null | awk '{print $1}')
-log "DONE"
-log "  service : peanutd (active)"
-log "  store   : $DATA_DIR"
-log "  endpoint: https://$IP:9465/  (CA: $DATA_DIR/certs/ca.crt)"
-log "  next    : peanut enroll <your-pc-name>  from a client machine"
+echo
+echo "Shell \"$SHELL_NAME\" is up."
+echo "  dashboard : https://$(hostname):9465  (login: $ADMIN_USER)"
+echo "  pool at   : $DATA_DIR  (dashboard has a folder browser to add more)"
+echo "  add a nut : on any machine, run  peanut enroll"

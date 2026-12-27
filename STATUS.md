@@ -71,12 +71,44 @@ centralized management, and complete bare-metal recovery over the LAN.
   15 tests green.
 - 2026-12-27: GitHub auth = classic PAT for user PeanutServer (gh CLI,
   token in ~/.config/gh/hosts.yml on this box). gh auth setup-git done.
+- 2026-12-27: Install questionnaire + Shell/Nut naming + admin auth +
+  storage-pool browser API (local + live-verified on this box).
+  - install.sh now asks: (1) "What would you like to call this Shell, where
+    all of your backups are held, and administration takes place?"
+    (default: hostname), (2) admin login (default admin), (3) admin
+    password x2 (min 8, PBKDF2-verified match), (4) storage pool location -
+    menu of auto-detected mount points + "type a path" (SMB/USB/VM folder
+    allowed, any POSIX path - storage independence), with a sanity check
+    that the path exists, is a dir, is writable, and has >= 1 GiB.
+    --yes/CI path uses the largest local mount; existing config is kept
+    (re-run safe). Selftest now retries up to 15 s (first-run CA generation)
+    and matches pretty-printed JSON.
+  - internal/auth: PBKDF2-SHA256 (crypto/pbkdf2 stdlib, 310k iters, salted,
+    constant-time compare), format pbkdf2-sha256$iter$salt$hash;
+    "not configured" when unset (auth-off for dev).
+  - API: POST /api/login (admin session token), GET /api/ca (public CA pin),
+    GET /api/pool/browse?path= (storage-pool browser for the Phase 6 admin
+    UI: entries with size/free/total, parent path, .. when not at root),
+    GET /api/status now reports shell name.
+  - cmd/peanut: interactive `peanut enroll` with no args - scans the first
+    non-loopback interface's subnet (or its /24 slice on bigger networks)
+    for Shells, prints "Pick a shell from this list we found running on
+    your local network", downloads + pins the CA to ~/.config/peanut/,
+    asks "Name this nut, which will be backed up into the Shell", saves
+    server/name/token config for flagless use.
+  - Certs: server cert now SANs hostname + localhost + 127.0.0.1 + all LAN
+    IPv4s (discovery-by-IP works); CA/server certs 0644 (public pinning
+    docs), keys 0600.
+  - Live E2E on this box: install questionnaire -> TestShell + admin;
+    enroll by discovery (found 172.20.0.3, pinned CA, named kitchen-pc);
+    direct enroll office-pc; login 200/401; pool browse /var + /var/lib/peanut.
+  - Tests: 24 green (was 15).
 
 ## Files
 
 - STATUS.md - this file
 - DESIGN.md - design doc: decisions D1-D4 (stack, storage layout, install, ports)
-- cmd/peanutd, cmd/peanut, internal/{config,store,api,fsinfo} - code
+- cmd/peanutd, cmd/peanut, internal/{config,store,api,auth,fsinfo} - code
 - install.sh, peanutd.service, peanut-health.{service,timer} - deployment
 
 ## Run / deploy steps
@@ -84,6 +116,7 @@ centralized management, and complete bare-metal recovery over the LAN.
 - Dev: go build ./... && ./bin/peanutd --dev (uses ./data, ./peanut.toml)
 - Test: go test ./...
 - Deploy: sudo ./install.sh on a stock Ubuntu 22.04+ server
+- Client: ./bin/peanut enroll (interactive, LAN discovery)
 - Client: ./bin/peanut status --server https://<ip>:9465 --ca <ca.crt>
 
 ## If it doesn't work - triage

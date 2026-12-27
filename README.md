@@ -21,7 +21,15 @@ recovery over the LAN. A modern recreation of Windows Home Server 2011.
 - `peanutd` - the server daemon (Go, single static binary): content-addressed
   object store, SQLite index, HTTPS API on port 9465.
 - `peanut` - the client CLI: `status`, `health`, `machines`, `enroll`.
+  `enroll` with no arguments scans the LAN for a running Shell, downloads
+  and pins its CA, and asks for a name - the whole client-side setup.
 - `install.sh` - idempotent installer for any stock Ubuntu 22.04+ server.
+  It walks through a short questionnaire: what to call this Shell (the
+  server that holds all backups and where administration happens), the
+  admin login/password, and where the storage pool should live (local
+  folder, mounted disk, SMB share, USB drive - any POSIX path). The
+  daemon then exposes the storage pool to a browser-based admin UI
+  (Phase 6) via `/api/pool/browse`.
 
 ## Install
 
@@ -30,10 +38,10 @@ sudo ./install.sh
 ```
 
 The installer creates the `peanut` system user, installs the binaries to
-`/opt/peanut`, writes `/etc/peanut/peanut.toml` (first run only), sets up a
-ZFS dataset when ZFS is available (plain directory otherwise), installs the
-systemd unit plus a 5-minute health-check timer, and runs a selftest before
-finishing.
+`/opt/peanut`, asks the administrator a few questions (Shell name, admin
+login/password, storage pool location), writes `/etc/peanut/peanut.toml`
+(first run only), installs the systemd unit plus a 5-minute health-check
+timer, and runs a selftest before finishing.
 
 ## Quick start
 
@@ -41,14 +49,26 @@ finishing.
 # on the server
 sudo systemctl status peanutd
 
-# from any machine on the LAN
-./peanut status   --server https://192.168.1.50:9465 --ca ca.crt
-./peanut enroll   office-pc --server https://192.168.1.50:9465 --ca ca.crt
+# from any machine on the LAN - the Shell is found automatically:
+./peanut enroll
 ```
 
-The CA certificate lives at `/var/lib/peanut/certs/ca.crt` (self-signed and
-generated at install time - no public CA needed). Pass `--ca` to pin it, or
-`--insecure` for quick local testing.
+`peanut enroll` scans your local network, lists the Shells it finds, and
+asks: *Name this nut, which will be backed up into the Shell.* It downloads
+the Shell's self-signed CA and pins it in `~/.config/peanut/` together with
+the machine name and enrollment token, so `status` and friends work with no
+flags afterwards.
+
+Explicit addressing still works if you prefer it:
+
+```bash
+./peanut status --server https://192.168.1.50:9465 --ca ca.crt
+./peanut enroll office-pc --server https://192.168.1.50:9465 --ca ca.crt
+```
+
+The CA certificate lives at `/var/lib/peanut/certs/ca.crt` on the Shell
+(self-signed, generated at install time - no public CA needed). Pass `--ca`
+to pin it, or `--insecure` for quick local testing.
 
 ## Repository layout
 
@@ -56,8 +76,9 @@ generated at install time - no public CA needed). Pass `--ca` to pin it, or
 cmd/peanutd/      server daemon
 cmd/peanut/       client CLI
 internal/config/  configuration (TOML)
+internal/auth/    admin login (PBKDF2-SHA256)
 internal/store/   content-addressed object store + SQLite index
-internal/api/     HTTPS API (status / health / machines / enroll)
+internal/api/     HTTPS API (status / health / machines / enroll / login / pool)
 ```
 
 ## Development

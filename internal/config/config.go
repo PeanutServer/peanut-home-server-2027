@@ -18,6 +18,13 @@ type Config struct {
 	// ("" = auto: WAL on local disks, rollback journal on network or
 	// user-space mounts). See internal/fsinfo.
 	SQLiteJournalMode string `toml:"sqlite_journal_mode"`
+	// ShellName is the admin-facing name of this Shell (install question 1).
+	// Hostname is kept separately for the TLS certificate DNS name.
+	ShellName string `toml:"shell_name"`
+	// AdminUser/AdminHash hold the dashboard admin login (PBKDF2 hash,
+	// see internal/auth). Both empty = admin not configured.
+	AdminUser string `toml:"admin_user"`
+	AdminHash string `toml:"admin_hash"`
 }
 
 func Default() *Config {
@@ -65,6 +72,9 @@ func Load(path string) (*Config, error) {
 	}
 	if c.HighWaterMark <= 0 {
 		c.HighWaterMark = 0.9
+	}
+	if c.ShellName == "" {
+		c.ShellName = c.Hostname
 	}
 	return c, nil
 }
