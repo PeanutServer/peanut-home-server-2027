@@ -42,15 +42,42 @@ centralized management, and complete bare-metal recovery over the LAN.
   layout, disk layout chosen at install time from whatever disks are present).
 - (update this section in the SAME session as the work - it is the compaction handoff)
 
+## Phase 1 progress
+
+- 2026-12-27: Phase 1 core SHIPPED (local + pushed).
+  - peanutd (Go daemon): content-addressed object store (SHA-256, 2-level
+    fanout), SQLite index (WAL), HTTPS API :9465 (status/health/machines/
+    enroll), self-signed CA + server cert, TLS 1.2 min, capacity high-water
+    alert + index integrity check in /api/health.
+  - peanut (CLI): status/health/machines/enroll, --ca pinning, --insecure.
+  - install.sh: idempotent, stock Ubuntu 22.04+; user, /opt/peanut binaries,
+    /etc/peanut config, ZFS-aware pool, systemd unit + 5min health timer,
+    selftest.
+  - Tests: 8 store + 2 config, all green. E2E verified: enroll 2 machines,
+    status/health/machines over pinned TLS, no-CA correctly rejected.
+  - Repo: https://github.com/PeanutServer/peanut-home-server-2027 (private),
+    main @ 857b368. Commit identity: PeanutServer (noreply email) -
+    NO agent/hermes/ai fingerprints in tree (only "AI administration" =
+    user's own Phase 8 name in roadmap).
+- 2026-12-27: GitHub auth = classic PAT for user PeanutServer (gh CLI,
+  token in ~/.config/gh/hosts.yml on this box). gh auth setup-git done.
+
 ## Files
 
 - STATUS.md - this file
 - DESIGN.md - design doc: decisions D1-D4 (stack, storage layout, install, ports)
+- cmd/peanutd, cmd/peanut, internal/{config,store,api} - code
+- install.sh, peanutd.service, peanut-health.{service,timer} - deployment
 
 ## Run / deploy steps
 
-- TBD - Phase 1 decides the server host, disk layout, and service layout.
+- Dev: go build ./... && ./bin/peanutd --dev (uses ./data, ./peanut.toml)
+- Test: go test ./...
+- Deploy: sudo ./install.sh on a stock Ubuntu 22.04+ server
+- Client: ./bin/peanut status --server https://<ip>:9465 --ca <ca.crt>
 
 ## If it doesn't work - triage
 
-- TBD
+- Daemon: journalctl -u peanutd -e ; selftest = peanut health --ca ...
+- Store: integrity check in /api/health; store is at /var/lib/peanut
+- TLS: certs at /var/lib/peanut/certs/ (regen: delete dir, restart)
