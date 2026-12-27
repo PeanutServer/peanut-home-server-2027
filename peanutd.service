@@ -1,0 +1,22 @@
+[Unit]
+Description=Peanut Home Server daemon
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/opt/peanut/peanutd --config /etc/peanut/peanut.toml
+Restart=always
+RestartSec=5
+User=peanut
+Group=peanut
+StateDirectory=peanut
+RuntimeDirectory=peanut
+# hardening
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/var/lib/peanut
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

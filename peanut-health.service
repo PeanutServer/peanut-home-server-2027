@@ -1,0 +1,8 @@
+[Unit]
+Description=Peanut health check (store + integrity + capacity)
+After=peanutd.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/peanut/peanut health --ca /etc/peanut/certs/ca.crt
+User=peanut
