@@ -2,14 +2,14 @@ package api
 
 import (
 	"crypto/ecdsa"
-	"crypto/sha256"
-	"encoding/hex"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
-	"crypto/subtle"
 	"crypto/x509/pkix"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
@@ -22,6 +22,8 @@ import (
 	"sort"
 	"sync"
 	"time"
+
+	_ "embed"
 
 	"github.com/peanut-hs/peanut/internal/auth"
 	"github.com/peanut-hs/peanut/internal/config"
@@ -39,6 +41,13 @@ type Server struct {
 	sessions map[string]time.Time
 }
 
+// mascotPNG is the Peanut mascot thumbnail (256x256). Embedded so the
+// web admin UI and client GUIs can pull branding from the Shell itself
+// with no extra files on disk.
+//
+//go:embed mascot.png
+var mascotPNG []byte
+
 func New(st *store.Store, cfg *config.Config) *Server {
 	s := &Server{store: st, cfg: cfg, start: time.Now(), mux: http.NewServeMux(),
 		sessions: map[string]time.Time{}}
@@ -47,18 +56,18 @@ func New(st *store.Store, cfg *config.Config) *Server {
 }
 
 type statusPayload struct {
-	Version    string            `json:"version"`
-	Shell      string            `json:"shell"`
-	Hostname   string            `json:"hostname"`
-	UptimeSecs int64             `json:"uptime_secs"`
-	Store      storeStats        `json:"store"`
+	Version    string     `json:"version"`
+	Shell      string     `json:"shell"`
+	Hostname   string     `json:"hostname"`
+	UptimeSecs int64      `json:"uptime_secs"`
+	Store      storeStats `json:"store"`
 }
 
 type storeStats struct {
-	Objects   int   `json:"objects"`
-	Bytes     int64 `json:"bytes"`
-	Machines  int   `json:"machines"`
-	Files     int   `json:"files"`
+	Objects  int   `json:"objects"`
+	Bytes    int64 `json:"bytes"`
+	Machines int   `json:"machines"`
+	Files    int   `json:"files"`
 }
 
 type healthPayload struct {
@@ -256,6 +265,18 @@ func (s *Server) routes() {
 		w.Header().Set("Content-Type", "application/x-pem-file")
 		w.Write(data)
 	})
+	s.mux.HandleFunc("/api/mascot", func(w http.ResponseWriter, r *http.Request) {
+		// Mascot thumbnail for the web admin UI and client GUIs.
+		// Public: it is branding, and the login screen needs it
+		// before anyone has a session token.
+		if r.Method != http.MethodGet {
+			http.Error(w, "method", http.StatusMethodNotAllowed)
+			return
+		}
+		w.Header().Set("Content-Type", "image/png")
+		w.Header().Set("Cache-Control", "public, max-age=86400")
+		w.Write(mascotPNG)
+	})
 	s.mux.HandleFunc("/api/pool/browse", func(w http.ResponseWriter, r *http.Request) {
 		// Folder browser for choosing where the storage pool lives
 		// (or adding folders to it) from the web dashboard: list
@@ -348,12 +369,12 @@ func EnsureCerts(cfg *config.Config) (certFile, keyFile string, err error) {
 		return "", "", err
 	}
 	caTmpl := &x509.Certificate{
-		SerialNumber: big.NewInt(time.Now().UnixNano()),
-		Subject:      pkix.Name{CommonName: "Peanut Home Server CA", Organization: []string{"Peanut"}},
-		NotBefore:    time.Now().Add(-time.Hour),
-		NotAfter:     time.Now().AddDate(10, 0, 0),
-		IsCA:         true,
-		KeyUsage:     x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+		SerialNumber:          big.NewInt(time.Now().UnixNano()),
+		Subject:               pkix.Name{CommonName: "Peanut Home Server CA", Organization: []string{"Peanut"}},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().AddDate(10, 0, 0),
+		IsCA:                  true,
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
 		BasicConstraintsValid: true,
 	}
 	caDER, err := x509.CreateCertificate(rand.Reader, caTmpl, caTmpl, &caKeyPub.PublicKey, caKeyPub)

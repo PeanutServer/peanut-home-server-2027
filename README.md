@@ -66,6 +66,15 @@ Explicit addressing still works if you prefer it:
 ./peanut enroll office-pc --server https://192.168.1.50:9465 --ca ca.crt
 ```
 
+## The mascot
+
+The Shell wears its face in the UIs: the 256×256 mascot thumbnail is embedded
+in the daemon and served at `GET /api/mascot` (public, image/png) for the
+web admin UI, and installed to `/opt/peanut/assets/mascot.png` for the
+desktop client. One asset, no extra downloads.
+
+## Trust
+
 The CA certificate lives at `/var/lib/peanut/certs/ca.crt` on the Shell
 (self-signed, generated at install time - no public CA needed). Pass `--ca`
 to pin it, or `--insecure` for quick local testing.

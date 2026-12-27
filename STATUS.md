@@ -103,6 +103,14 @@ centralized management, and complete bare-metal recovery over the LAN.
     enroll by discovery (found 172.20.0.3, pinned CA, named kitchen-pc);
     direct enroll office-pc; login 200/401; pool browse /var + /var/lib/peanut.
   - Tests: 24 green (was 15).
+- 2026-12-27: Mascot in the package (user provided, hosted at
+  funnymaxxx.com/post/cc29ea8b71d30251; original 768x768 PNG, 362 KB).
+  internal/api/mascot.png = 256x256 thumbnail (54.8 KB) embedded in the
+  daemon via go:embed (blank import _ "embed" — the directive does not
+  count as a package use), served at GET /api/mascot (public image/png,
+  1d cache — branding, needed by the login screen before auth). install.sh
+  also ships it to /opt/peanut/assets/mascot.png for the desktop client.
+  TestMascot (status 200, content-type, PNG signature). 25 tests green.
 
 ## Files
 

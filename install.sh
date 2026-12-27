@@ -38,6 +38,9 @@ install -m 0755 "$BIN_DIR/peanutd.tmp" "$BIN_DIR/peanutd"
 install -m 0755 "$BIN_DIR/peanut.tmp"  "$BIN_DIR/peanut"
 install -m 0755 "$BIN_DIR/peanut" /usr/local/bin/peanut
 rm -f "$BIN_DIR/peanutd.tmp" "$BIN_DIR/peanut.tmp"
+# mascot thumbnail for the web admin UI and desktop client
+install -d -m 0755 "$BIN_DIR/assets"
+install -m 0644 internal/api/mascot.png "$BIN_DIR/assets/mascot.png"
 
 # ---------------------------------------------------------------
 # storage candidates: local disk, network shares, USB, VM folders

@@ -46,6 +46,28 @@ func TestStatusReportsShellName(t *testing.T) {
 	}
 }
 
+func TestMascot(t *testing.T) {
+	s := newTestServer(t, "admin", "pw")
+	req := httptest.NewRequest("GET", "/api/mascot", nil)
+	w := httptest.NewRecorder()
+	s.mux.ServeHTTP(w, req)
+	if w.Code != 200 {
+		t.Fatalf("status = %d, want 200", w.Code)
+	}
+	if ct := w.Header().Get("Content-Type"); ct != "image/png" {
+		t.Errorf("content-type = %q, want image/png", ct)
+	}
+	body := w.Body.Bytes()
+	if len(body) < 1000 {
+		t.Fatalf("mascot too small: %d bytes", len(body))
+	}
+	// PNG signature
+	sig := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
+	if !strings.HasPrefix(string(body), string(sig)) {
+		t.Errorf("body does not start with PNG signature: % x", body[:8])
+	}
+}
+
 func TestLogin(t *testing.T) {
 	s := newTestServer(t, "admin", "s3cret")
 	do := func(user, pass string) int {
