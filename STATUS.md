@@ -40,6 +40,46 @@ centralized management, and complete bare-metal recovery over the LAN.
   server installation - no dedicated/pre-built hardware, no custom image.
   Phase 1 = a portable install onto a plain Ubuntu server (package + service
   layout, disk layout chosen at install time from whatever disks are present).
+- 2026-12-28: UX direction set (user): VERY user friendly is the main goal.
+  Web-first flow: thin installer -> browser wizard -> dashboard.
+  - Thin installer: ./install.sh does all plumbing, NO questionnaire -
+    auto-escalate to root (privilege check exists at install.sh:21; turn the
+    bare fail into exec sudo), create the peanut user, install binaries,
+    hardened unit (daemon runs as unprivileged `peanut` - keep it that way;
+    a LAN-facing HTTPS daemon must not be root), safe default pool
+    (/var/lib/peanut), selftest, then print: "Run ./install.sh and then
+    visit https://<ip>:9465 to set up." The CLI questionnaire survives only
+    as the --yes/CI + power-user path.
+  - Privilege model: root at install time only + a small privileged helper
+    the daemon invokes for ops the wizard needs (mount a disk/SMB, map
+    drives, change pool/config) - a sudoers drop-in letting `peanut` run
+    one helper (e.g. /usr/lib/peanut/poolctl) NOPASSWD. No setuid; the
+    daemon never root.
+  - One-time web wizard, reachable BEFORE the login wall (it creates the
+    login): name the Shell -> create admin -> choose storage pool (reuse
+    /api/pool/browse) -> verify (write test, capacity) -> "your Shell is
+    ready." The daemon needs an explicit setup state (unconfigured ->
+    configured) in /api/status so the SPA can route wizard vs dashboard.
+  - Dashboard (ongoing): health + capacity, Nuts with backup state,
+    "add a computer" (QR code + copy-paste enroll command), settings
+    (rename, change pool, reset).
+  - Frontend: static SPA embedded in the daemon via go:embed (same pattern
+    as the mascot) - single binary, no runtime deps.
+  - First visit over self-signed TLS: friendly one-time "trust this page"
+    step inside the wizard (Pi-hole pattern); CA downloadable at /api/ca.
+  - Sequencing: setup state + setup endpoints + wizard skeleton first; does
+    not block the Phase 2 backup engine. Phase 6 (dashboard) is effectively
+    the main UX vehicle from here on.
+  - Beacons (user 2026-12-28, both wanted):
+    1. LAN presence beacon ON THE SHELL - the Shell broadcasts its presence
+       so client installs auto-find it (complements the existing subnet scan
+       in `peanut enroll`; mDNS vs small UDP beacon = TBD).
+    2. Client status indicator on every Nut - the peanut mascot as a tray
+       icon (Windows tray / Linux appindicator), installed with the
+       connector; mirrors /api/health + that machine's backup state
+       (last/next backup, error). Healthy = the peanut; not OK = turns red
+       or becomes a ROTTED BLACK PEANUT (user's idea - fun, exact states
+       TBD when the connector UI is built).
 - (update this section in the SAME session as the work - it is the compaction handoff)
 
 ## Phase 1 progress
