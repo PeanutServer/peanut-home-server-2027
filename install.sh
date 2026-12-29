@@ -189,6 +189,7 @@ admin_user = "$ADMIN_USER"
 admin_hash = "$ADMIN_HASH"
 tls = true
 high_water_mark = 0.9
+beacon = true
 EOF
   log "wrote $CONF_DIR/peanut.toml (shell: $SHELL_NAME)"
 else

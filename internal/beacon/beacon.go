@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"strconv"
 	"time"
 )
 
@@ -16,7 +17,7 @@ const (
 	// Port is the well-known Peanut presence beacon port.
 	Port = 9466
 	// Interval between broadcasts.
-	Interval = 5 * time.Second
+	Interval = 10 * time.Second
 )
 
 // Ad is one beacon frame (ver 1).
@@ -26,12 +27,31 @@ type Ad struct {
 	Ver   int    `json:"ver"`
 }
 
-// BroadcastAddrs are the frame's default destinations.
+// BroadcastAddrs are the frame's default destinations (host:port).
+// 127.0.0.1 is deliberate: a home LAN that swallows its own
+// broadcasts (containers, some APs) still lets a client on the same
+// host find the Shell, and the extra frame costs ~100 bytes a tick.
 func BroadcastAddrs() []string {
-	return []string{"255.255.255.255", "224.0.0.1"}
+	raw := []string{"127.0.0.1", "255.255.255.255", "224.0.0.1"}
+	out := make([]string, len(raw))
+	for i, a := range raw {
+		out[i] = net.JoinHostPort(a, strconv.Itoa(Port))
+	}
+	return out
 }
 
-// Send broadcasts one frame to every addr.
+// open returns a UDP socket that may reach broadcast destinations.
+func open() (*net.UDPConn, error) {
+	conn, err := net.ListenUDP("udp4", nil)
+	if err != nil {
+		return nil, err
+	}
+	setBroadcast(conn)
+	return conn, nil
+}
+
+// Send broadcasts one frame to every addr (one short-lived socket;
+// used by tests and one-shot probes).
 func Send(ad Ad, addrs []string) error {
 	if ad.Ver == 0 {
 		ad.Ver = 1
@@ -40,12 +60,11 @@ func Send(ad Ad, addrs []string) error {
 	if err != nil {
 		return err
 	}
-	conn, err := net.ListenUDP("udp4", nil)
+	conn, err := open()
 	if err != nil {
 		return err
 	}
 	defer conn.Close()
-	setBroadcast(conn)
 	for _, a := range addrs {
 		dst, err := net.ResolveUDPAddr("udp4", a)
 		if err != nil {
@@ -58,25 +77,52 @@ func Send(ad Ad, addrs []string) error {
 	return nil
 }
 
-// Start sends one frame immediately, then every Interval until stop is
-// closed.
-func Start(ad Ad, stop <-chan struct{}) error {
-	if err := Send(ad, BroadcastAddrs()); err != nil {
-		return err
-	}
+// Start runs the presence beacon: one frame immediately, then every
+// `every` (the daemon passes Interval) until stop is closed. Everything
+// happens in one goroutine on
+// one persistent socket. name supplies the current Shell display name
+// on every send (the setup wizard can rename the Shell while the beacon
+// is running). Failures are transient by nature on a home LAN (an
+// interface flaps, a firewall blips) and are absorbed: the beacon
+// reopens its socket on a failed write and keeps going, so a hiccup at
+// boot never silences the Shell.
+func Start(name func() string, apiPort int, every time.Duration, stop <-chan struct{}) {
 	go func() {
-		t := time.NewTicker(Interval)
+		conn, err := open()
+		if err != nil {
+			return // no UDP at all; Discover falls back to the subnet scan
+		}
+		defer conn.Close()
+		dsts := make([]*net.UDPAddr, 0, len(BroadcastAddrs()))
+		for _, a := range BroadcastAddrs() {
+			if dst, err := net.ResolveUDPAddr("udp4", a); err == nil {
+				dsts = append(dsts, dst)
+			}
+		}
+		send := func() {
+			payload, _ := json.Marshal(Ad{Shell: name(), Port: apiPort, Ver: 1})
+			for _, dst := range dsts {
+				if _, err := conn.WriteToUDP(payload, dst); err != nil {
+					if fresh, err2 := open(); err2 == nil {
+						conn.Close()
+						conn = fresh
+					}
+					return
+				}
+			}
+		}
+		send()
+		t := time.NewTicker(every)
 		defer t.Stop()
 		for {
 			select {
 			case <-t.C:
-				_ = Send(ad, BroadcastAddrs())
+				send()
 			case <-stop:
 				return
 			}
 		}
 	}()
-	return nil
 }
 
 // Discover listens for beacon frames for up to timeout and returns the
