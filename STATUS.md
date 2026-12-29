@@ -152,6 +152,28 @@ centralized management, and complete bare-metal recovery over the LAN.
   also ships it to /opt/peanut/assets/mascot.png for the desktop client.
   TestMascot (status 200, content-type, PNG signature). 25 tests green.
 
+- 2026-12-29: Storage pool is settable at setup (web wizard), per the
+  user's plan: BLANK pool at install, daemon runs "unconfigured", the
+  pre-login wizard completes setup (shell name + admin login + pool)
+  and persists to peanut.toml. Pool picker: local-path input with a
+  directory browser (GET /api/browse) + "map a network drive" panel
+  (host/share/user/password) that runs through the new privileged
+  helper cmd/poolctl (sudo -n; NOPASSWD sudoers entry
+  /etc/sudoers.d/peanut; cifs-utils needed on the host, install.sh
+  hints at it). config: pool + helper_path keys; normalize migrates a
+  pre-existing <data_dir>/store to pool=<data_dir> (old single-dir
+  layout — verified live: dev box adopted /var/lib/peanut, fixtures
+  intact). SetupComplete = admin hash + pool. New endpoints:
+  /api/setup GET+POST, /api/browse, pool change in /api/settings
+  POST; /api/status gained setup/pool fields, /api/health gained
+  store_mountpoint. install.sh: builds poolctl to /opt/peanut,
+  no longer pre-creates store/ (its existence = migration trigger).
+  Wizard prefill gotcha: a prefilled input + user typing = append,
+  so #w-shell prefills only when admin_set (re-run), blank on a
+  fresh install. TestMascotAndWebUI + TestSetupFlow cover the wizard
+  round-trip. 26 tests green. Deployed to dev box (peanutd + poolctl
+  in /opt/peanut, sudoers entry, restarted as user peanut).
+
 ## Files
 
 - STATUS.md - this file
