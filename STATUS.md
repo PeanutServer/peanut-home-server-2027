@@ -171,7 +171,7 @@ centralized management, and complete bare-metal recovery over the LAN.
   Wizard prefill gotcha: a prefilled input + user typing = append,
   so #w-shell prefills only when admin_set (re-run), blank on a
   fresh install. TestMascotAndWebUI + TestSetupFlow cover the wizard
-  round-trip. 26 tests green. Deployed to dev box (peanutd + poolctl
+  round-trip. 31 tests green (counted with subtests). Deployed to dev box (peanutd + poolctl
   in /opt/peanut, sudoers entry, restarted as user peanut).
 
 ## Files
