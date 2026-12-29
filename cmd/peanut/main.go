@@ -258,7 +258,7 @@ func localSubnet() (first, last uint32, ok bool) {
 			}
 			mask := ^uint32(0) << uint(bits-ones)
 			netIP := v4u & mask
-			return netIP + 1, netIP + (1<<uint(bits-ones)) - 1, true
+			return netIP + 1, netIP + (1 << uint(bits-ones)) - 1, true
 		}
 	}
 	return 0, 0, false

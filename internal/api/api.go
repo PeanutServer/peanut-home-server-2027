@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -9,6 +10,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	_ "embed"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
@@ -20,21 +22,28 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
-	_ "embed"
-
 	"github.com/peanut-hs/peanut/internal/auth"
 	"github.com/peanut-hs/peanut/internal/config"
+	"github.com/peanut-hs/peanut/internal/helper"
 	"github.com/peanut-hs/peanut/internal/store"
 )
 
 type Server struct {
 	store *store.Store
 	cfg   *config.Config
-	start time.Time
-	mux   *http.ServeMux
+	// configPath is where the web wizard persists new settings (shell
+	// name, admin login, pool) after setup.
+	configPath string
+	// helperPath is the privileged helper binary (poolctl) for the
+	// root-only steps of the wizard.
+	helperPath string
+	start      time.Time
+	mux        *http.ServeMux
 	// mu guards sessions: admin login tokens (in-memory, dropped on
 	// restart — the dashboard re-logs in, which is fine on a LAN).
 	mu       sync.Mutex
@@ -48,9 +57,15 @@ type Server struct {
 //go:embed mascot.png
 var mascotPNG []byte
 
-func New(st *store.Store, cfg *config.Config) *Server {
-	s := &Server{store: st, cfg: cfg, start: time.Now(), mux: http.NewServeMux(),
-		sessions: map[string]time.Time{}}
+// webHTML is the web admin UI (login + setup wizard + dashboard).
+// Embedded: one binary, no webroot to deploy.
+//
+//go:embed web/index.html
+var webHTML []byte
+
+func New(st *store.Store, cfg *config.Config, configPath, helperPath string) *Server {
+	s := &Server{store: st, cfg: cfg, configPath: configPath, helperPath: helperPath,
+		start: time.Now(), mux: http.NewServeMux(), sessions: map[string]time.Time{}}
 	s.routes()
 	return s
 }
@@ -60,6 +75,9 @@ type statusPayload struct {
 	Shell      string     `json:"shell"`
 	Hostname   string     `json:"hostname"`
 	UptimeSecs int64      `json:"uptime_secs"`
+	Setup      bool       `json:"setup"`
+	PoolSet    bool       `json:"pool_set"`
+	StaleDays  int        `json:"stale_days"`
 	Store      storeStats `json:"store"`
 }
 
@@ -72,6 +90,7 @@ type storeStats struct {
 
 type healthPayload struct {
 	OK          bool     `json:"ok"`
+	Setup       bool     `json:"setup"`
 	StoreBytes  int64    `json:"store_bytes"`
 	DiskFree    int64    `json:"disk_free"`
 	DiskTotal   int64    `json:"disk_total"`
@@ -89,7 +108,256 @@ var (
 	caKey  string
 )
 
+// poolDir is where capacity is measured: the storage pool when set,
+// the data dir before the wizard runs.
+func (s *Server) poolDir() string {
+	if s.cfg.PoolSet() {
+		return s.cfg.Pool
+	}
+	return s.cfg.DataDir
+}
+
+// isAdmin reports whether the request carries a valid session token.
+func (s *Server) isAdmin(r *http.Request) bool {
+	tok := r.Header.Get("Authorization")
+	tok = strings.TrimPrefix(tok, "Bearer ")
+	if tok == "" {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	exp, ok := s.sessions[tok]
+	if !ok || time.Now().After(exp) {
+		return false
+	}
+	return true
+}
+
 func (s *Server) routes() {
+	s.mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		// The web admin UI (login + setup wizard + dashboard). Public:
+		// the wizard must be reachable before anyone can log in.
+		if r.URL.Path != "/" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Write(webHTML)
+	})
+
+	s.mux.HandleFunc("/api/setup", func(w http.ResponseWriter, r *http.Request) {
+		// GET: is the wizard done? POST: finish it. The POST is the
+		// one mutating endpoint that is admin-free (no admin exists
+		// yet) — it is the wizard.
+		switch r.Method {
+		case http.MethodGet:
+			writeJSON(w, http.StatusOK, map[string]any{
+				"complete":   s.cfg.SetupComplete(),
+				"admin_set":  s.cfg.AdminHash != "",
+				"pool_set":   s.cfg.PoolSet(),
+				"shell_name": s.cfg.ShellName,
+				"admin_user": s.cfg.AdminUser,
+				"pool":       s.cfg.Pool,
+			})
+		case http.MethodPost:
+			var req struct {
+				ShellName string `json:"shell_name"`
+				AdminUser string `json:"admin_user"`
+				Password  string `json:"password"`
+				Pool      string `json:"pool"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad json"})
+				return
+			}
+			if req.ShellName == "" || req.AdminUser == "" || req.Password == "" || req.Pool == "" {
+				writeJSON(w, http.StatusBadRequest, map[string]string{
+					"error": "shell name, admin login, password and storage pool are all required"})
+				return
+			}
+			if len(req.Password) < 8 {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "password must be at least 8 characters"})
+				return
+			}
+			if fi, err := os.Stat(req.Pool); err != nil || !fi.IsDir() {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "storage pool is not a directory: " + req.Pool})
+				return
+			}
+			hash, err := auth.HashPassword(req.Password)
+			if err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+				return
+			}
+			if err := s.store.SetPool(req.Pool); err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "pool: " + err.Error()})
+				return
+			}
+			s.cfg.ShellName = req.ShellName
+			s.cfg.AdminUser = req.AdminUser
+			s.cfg.AdminHash = hash
+			s.cfg.Pool = req.Pool
+			if s.configPath != "" {
+				if err := config.Save(s.configPath, s.cfg); err != nil {
+					log.Printf("setup: config saved, but %v", err)
+				}
+			}
+			writeJSON(w, http.StatusOK, map[string]string{"ok": "done"})
+		default:
+			http.Error(w, "method", http.StatusMethodNotAllowed)
+		}
+	})
+
+	s.mux.HandleFunc("/api/pool/mounts", func(w http.ResponseWriter, r *http.Request) {
+		// What the helper sees mounted (network/usb shares): the
+		// wizard's "already mapped" step.
+		if r.Method != http.MethodGet {
+			http.Error(w, "method", http.StatusMethodNotAllowed)
+			return
+		}
+		if !s.isAdmin(r) {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "not logged in"})
+			return
+		}
+		res, err := helper.Run(s.helperPath, "mounts")
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": res.OK, "mounts": res.Mounts, "error": res.Error})
+	})
+
+	s.mux.HandleFunc("/api/pool/mount", func(w http.ResponseWriter, r *http.Request) {
+		// Map a network drive (the wizard step). The password rides
+		// here on purpose: it is a LAN, and the helper never stores it
+		// (it goes straight to the Samba mount binary, not to a credentials file
+		// the daemon can read).
+		if r.Method != http.MethodPost {
+			http.Error(w, "method", http.StatusMethodNotAllowed)
+			return
+		}
+		if !s.isAdmin(r) {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "not logged in"})
+			return
+		}
+		var req struct {
+			Mountpoint string `json:"mountpoint"`
+			URI        string `json:"uri"`
+			Username   string `json:"username"`
+			Password   string `json:"password"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil ||
+			req.Mountpoint == "" || req.URI == "" || req.Username == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{
+				"error": "mountpoint, share uri and username are required"})
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		res, err := helper.ContextRun(ctx, s.helperPath, "mount", req.Mountpoint, req.URI, req.Username, req.Password)
+		if err != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": res.OK, "mounted": res.Mounted, "message": res.Message, "error": res.Error})
+	})
+
+	s.mux.HandleFunc("/api/pool/umount", func(w http.ResponseWriter, r *http.Request) {
+		// Unmap a network drive (the wizard's change-pool flow).
+		if r.Method != http.MethodPost {
+			http.Error(w, "method", http.StatusMethodNotAllowed)
+			return
+		}
+		if !s.isAdmin(r) {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "not logged in"})
+			return
+		}
+		var req struct {
+			Mountpoint string `json:"mountpoint"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Mountpoint == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "mountpoint required"})
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		res, err := helper.ContextRun(ctx, s.helperPath, "umount", req.Mountpoint)
+		if err != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": res.OK, "message": res.Message, "error": res.Error})
+	})
+
+	s.mux.HandleFunc("/api/settings", func(w http.ResponseWriter, r *http.Request) {
+		// GET: storage-pool + daemon settings. POST: change them
+		// (change pool, high water mark, beacon).
+		switch r.Method {
+		case http.MethodGet:
+			if !s.isAdmin(r) {
+				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "not logged in"})
+				return
+			}
+			fsInfo, journalMode := s.store.FS()
+			_, herr := os.Stat(s.helperPath)
+			writeJSON(w, http.StatusOK, map[string]any{
+				"pool":            s.cfg.Pool,
+				"pool_set":        s.cfg.PoolSet(),
+				"pool_fs":         fsInfo.FSType,
+				"pool_mount":      fsInfo.Mountpoint,
+				"pool_warning":    fsInfo.Warning(),
+				"journal_mode":    journalMode,
+				"high_water_mark": s.cfg.HighWaterMark,
+				"beacon":          s.cfg.Beacon,
+				"beacon_port":     s.cfg.BeaconPort,
+				"helper_path":     s.helperPath,
+				"helper_ok":       herr == nil,
+			})
+		case http.MethodPost:
+			if !s.isAdmin(r) {
+				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "not logged in"})
+				return
+			}
+			var req struct {
+				Pool          *string  `json:"pool"`
+				HighWaterMark *float64 `json:"high_water_mark"`
+				Beacon        *bool    `json:"beacon"`
+				BeaconPort    *int     `json:"beacon_port"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad json"})
+				return
+			}
+			if req.Pool != nil && *req.Pool != "" {
+				if fi, err := os.Stat(*req.Pool); err != nil || !fi.IsDir() {
+					writeJSON(w, http.StatusBadRequest, map[string]string{"error": "pool is not a directory: " + *req.Pool})
+					return
+				}
+				if err := s.store.SetPool(*req.Pool); err != nil {
+					writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "pool: " + err.Error()})
+					return
+				}
+				s.cfg.Pool = *req.Pool
+			}
+			if req.HighWaterMark != nil && *req.HighWaterMark > 0.1 && *req.HighWaterMark <= 0.99 {
+				s.cfg.HighWaterMark = *req.HighWaterMark
+			}
+			if req.Beacon != nil {
+				s.cfg.Beacon = *req.Beacon
+			}
+			if req.BeaconPort != nil && *req.BeaconPort > 1 && *req.BeaconPort < 65536 {
+				s.cfg.BeaconPort = *req.BeaconPort
+			}
+			if s.configPath != "" {
+				if err := config.Save(s.configPath, s.cfg); err != nil {
+					log.Printf("settings: saved, but %v", err)
+				}
+			}
+			writeJSON(w, http.StatusOK, map[string]string{"ok": "saved"})
+		default:
+			http.Error(w, "method", http.StatusMethodNotAllowed)
+		}
+	})
+
 	s.mux.HandleFunc("/api/machines/enroll", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "method", http.StatusMethodNotAllowed)
@@ -116,6 +384,7 @@ func (s *Server) routes() {
 		}
 		writeJSON(w, http.StatusOK, map[string]string{"id": id, "name": req.Name, "token": hex.EncodeToString(tok)})
 	})
+
 	s.mux.HandleFunc("/api/status", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			http.Error(w, "method", http.StatusMethodNotAllowed)
@@ -130,10 +399,14 @@ func (s *Server) routes() {
 			Shell:      s.cfg.ShellName,
 			Hostname:   s.cfg.Hostname,
 			UptimeSecs: int64(time.Since(s.start).Seconds()),
+			Setup:      s.cfg.SetupComplete(),
+			PoolSet:    s.cfg.PoolSet(),
+			StaleDays:  store.StaleDays,
 			Store: storeStats{Objects: objects, Bytes: bytes,
 				Machines: machines, Files: files},
 		})
 	})
+
 	s.mux.HandleFunc("/api/health", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			http.Error(w, "method", http.StatusMethodNotAllowed)
@@ -141,8 +414,8 @@ func (s *Server) routes() {
 		}
 		bytes, _ := s.store.ObjectBytes()
 		var usage diskUsage
-		// statfs on the data dir
-		st, err := statfs(s.cfg.DataDir)
+		// statfs on the storage pool (data dir before the wizard runs)
+		st, err := statfs(s.poolDir())
 		alerts := []string{}
 		warnings := []string{}
 		fsInfo, journalMode := s.store.FS()
@@ -155,6 +428,10 @@ func (s *Server) routes() {
 		if !iok {
 			ok = false
 			alerts = append(alerts, "index integrity: "+integrity)
+		}
+		if !s.cfg.SetupComplete() {
+			ok = false
+			alerts = append(alerts, "setup not finished - open the web UI to name the Shell and pick a storage pool")
 		}
 		if err == nil {
 			free := int64(st.Bavail * st.Bsize)
@@ -178,7 +455,7 @@ func (s *Server) routes() {
 			warnings = []string{}
 		}
 		writeJSON(w, http.StatusOK, healthPayload{
-			OK: ok, StoreBytes: bytes,
+			OK: ok, Setup: s.cfg.SetupComplete(), StoreBytes: bytes,
 			DiskFree: usage.free, DiskTotal: usage.total,
 			HighWater: s.cfg.HighWaterMark, Alerts: alerts,
 			Warnings: warnings, StoreFS: fsInfo.FSType,
@@ -186,6 +463,7 @@ func (s *Server) routes() {
 			IntegrityOK: iok,
 		})
 	})
+
 	s.mux.HandleFunc("/api/machines", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			http.Error(w, "method", http.StatusMethodNotAllowed)
@@ -196,18 +474,23 @@ func (s *Server) routes() {
 			http.Error(w, err.Error(), 500)
 			return
 		}
+		now := time.Now()
 		type m struct {
-			ID      string `json:"id"`
-			Name    string `json:"name"`
-			OS      string `json:"os"`
-			Created int64  `json:"created"`
+			ID         string `json:"id"`
+			Name       string `json:"name"`
+			OS         string `json:"os"`
+			Created    int64  `json:"created"`
+			LastBackup int64  `json:"last_backup"`
+			Stale      bool   `json:"stale"`
 		}
 		out := []m{}
 		for _, x := range machines {
-			out = append(out, m{ID: x.ID, Name: x.Name, OS: x.OS, Created: x.Created})
+			out = append(out, m{ID: x.ID, Name: x.Name, OS: x.OS, Created: x.Created,
+				LastBackup: x.LastBackup, Stale: store.IsStale(x.LastBackup, now)})
 		}
 		writeJSON(w, http.StatusOK, out)
 	})
+
 	s.mux.HandleFunc("/api/login", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "method", http.StatusMethodNotAllowed)
@@ -215,7 +498,7 @@ func (s *Server) routes() {
 		}
 		if s.cfg.AdminUser == "" || s.cfg.AdminHash == "" {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{
-				"error": "admin not configured (answer the admin login/password questions at install)",
+				"error": "admin not configured yet - finish setup in the web UI",
 			})
 			return
 		}
@@ -250,9 +533,10 @@ func (s *Server) routes() {
 		s.mu.Unlock()
 		writeJSON(w, http.StatusOK, map[string]string{"token": token, "user": s.cfg.AdminUser})
 	})
+
 	s.mux.HandleFunc("/api/ca", func(w http.ResponseWriter, r *http.Request) {
 		// The self-signed CA is public: clients pin it at enroll
-		// (D4/D7 — no public CA, no internet needed).
+		// (D4/D7 - no public CA, no internet needed).
 		if r.Method != http.MethodGet {
 			http.Error(w, "method", http.StatusMethodNotAllowed)
 			return
@@ -265,6 +549,7 @@ func (s *Server) routes() {
 		w.Header().Set("Content-Type", "application/x-pem-file")
 		w.Write(data)
 	})
+
 	s.mux.HandleFunc("/api/mascot", func(w http.ResponseWriter, r *http.Request) {
 		// Mascot thumbnail for the web admin UI and client GUIs.
 		// Public: it is branding, and the login screen needs it
@@ -277,6 +562,7 @@ func (s *Server) routes() {
 		w.Header().Set("Cache-Control", "public, max-age=86400")
 		w.Write(mascotPNG)
 	})
+
 	s.mux.HandleFunc("/api/pool/browse", func(w http.ResponseWriter, r *http.Request) {
 		// Folder browser for choosing where the storage pool lives
 		// (or adding folders to it) from the web dashboard: list
@@ -337,6 +623,7 @@ func (s *Server) routes() {
 			"path": path, "parent": parent, "dirs": dirs,
 		})
 	})
+
 	s.mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintln(w, "ok")
 	})
@@ -523,3 +810,5 @@ func statfs(path string) (fsStat, error) {
 	err := statfsCall(path, &st)
 	return st, err
 }
+
+var _ = strconv.Itoa

@@ -46,13 +46,17 @@ func main() {
 		cfg.DataDir = "data"
 	}
 
-	st, err := store.OpenWith(cfg.DataDir, cfg.SQLiteJournalMode)
+	// The pool comes from the config; before the wizard runs it is
+	// blank and the store falls back to the data dir (D3).
+	st, err := store.OpenWith(cfg.DataDir, cfg.Pool, cfg.SQLiteJournalMode)
 	if err != nil {
 		log.Fatalf("store: %v", err)
 	}
 	defer st.Close()
 
-	srv := api.New(st, cfg)
+	// The privileged helper (poolctl) lives outside the data dir:
+	// install.sh puts it in /opt/peanut (config: helper_path).
+	srv := api.New(st, cfg, *configPath, cfg.HelperPath)
 
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)

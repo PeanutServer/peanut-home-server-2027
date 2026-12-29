@@ -30,10 +30,10 @@ func TestVerifyWrongPassword(t *testing.T) {
 func TestVerifyMalformed(t *testing.T) {
 	bad := []string{
 		"",
-		"pbkdf2-sha256$100000$zz",   // too few parts
-		"pbkdf2-sha256$abc$aa$bb",   // bad iterations
-		"pbkdf2-sha256$0$aa$bb",     // zero iterations
-		"scrypt$1$aa$bb",            // wrong scheme
+		"pbkdf2-sha256$100000$zz",    // too few parts
+		"pbkdf2-sha256$abc$aa$bb",    // bad iterations
+		"pbkdf2-sha256$0$aa$bb",      // zero iterations
+		"scrypt$1$aa$bb",             // wrong scheme
 		"pbkdf2-sha256$100000$zz$bb", // bad salt hex
 		"pbkdf2-sha256$100000$aa$zz", // bad hash hex
 		"pbkdf2-sha256$100000$aa$",   // empty hash

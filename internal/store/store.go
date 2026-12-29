@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -20,44 +21,76 @@ const (
 	// chunking). The object store itself is size-agnostic: any blob hashes
 	// to its own id.
 	ObjectSize = 4 << 20 // 4 MiB
+
+	// StaleDays: a nut with no new backup for this many days is "stale" -
+	// the tray shows the rotten black peanut (no new backups = the nut is
+	// going bad).
+	StaleDays = 30
 )
+
+// ErrNoPool: Put while the pool is BLANK (fresh install, wizard pending).
+var ErrNoPool = errors.New("storage pool not set yet - finish setup in the web UI")
 
 type Store struct {
 	db          *sql.DB
-	root        string // <data>/store
+	home        string // index + scratch (always local: <data_dir>)
+	root        string // objects: <pool>/store (or <home>/store pre-split)
+	poolSet     bool
 	fs          fsinfo.Info
 	journalMode string
 }
 
-// Open opens (creating if needed) the object store rooted at
-// <data>/store with its SQLite index at <data>/meta.sqlite. The data dir
-// may sit on any POSIX mount (local disk, network share, USB, VM shared
-// folder); the SQLite journal mode is chosen from the detected
-// filesystem.
+// Open opens the pre-split single-directory layout: index and objects
+// both under dataDir (pool == home).
 func Open(dataDir string) (*Store, error) {
-	return OpenWith(dataDir, "")
+	return OpenWith(dataDir, dataDir, "")
 }
 
-// OpenWith is Open with an explicit SQLite journal mode override
-// ("WAL", "DELETE", "TRUNCATE", "MEMORY"); empty = auto-detect.
-func OpenWith(dataDir, journalOverride string) (*Store, error) {
-	s := &Store{root: filepath.Join(dataDir, "store")}
-	for _, d := range []string{s.root, filepath.Join(dataDir, "work")} {
-		if err := os.MkdirAll(d, 0o755); err != nil {
+// OpenWith opens the index under home and the object store under pool
+// ("storage pool": a local folder, a mapped network drive, USB, a VM
+// shared folder). pool == "" means BLANK: the index works and Put
+// returns ErrNoPool until SetPool (the web wizard). journalOverride:
+// "" = auto-detect.
+func OpenWith(home, pool, journalOverride string) (*Store, error) {
+	homeAbs, err := filepath.Abs(home)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Join(homeAbs, "work"), 0o755); err != nil {
+		return nil, err
+	}
+	s := &Store{home: homeAbs}
+	if pool != "" {
+		poolAbs, err := filepath.Abs(pool)
+		if err != nil {
 			return nil, err
 		}
+		if err := os.MkdirAll(filepath.Join(poolAbs, "store"), 0o755); err != nil {
+			return nil, err
+		}
+		s.root = filepath.Join(poolAbs, "store")
+		s.poolSet = true
+	} else {
+		s.root = filepath.Join(homeAbs, "store")
 	}
-	db, err := sql.Open("sqlite", filepath.Join(dataDir, "meta.sqlite"))
+	db, err := sql.Open("sqlite", filepath.Join(homeAbs, "meta.sqlite"))
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1) // sqlite: single writer
+	s.db = db
 	if _, err := db.Exec(schema); err != nil {
 		db.Close()
 		return nil, err
 	}
-	s.fs, _ = fsinfo.Detect(dataDir)
-	mode := fsinfo.JournalModeFor(s.fs.FSType)
+	if err := s.migrateSchema(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	// The index journal follows the HOME filesystem (where meta.sqlite
+	// lives); FS() reports the POOL filesystem (where backups live).
+	homeFS, _ := fsinfo.Detect(homeAbs)
+	mode := fsinfo.JournalModeFor(homeFS.FSType)
 	if journalOverride != "" {
 		mode = strings.ToUpper(journalOverride)
 	}
@@ -65,16 +98,65 @@ func OpenWith(dataDir, journalOverride string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	s.fs, _ = fsinfo.Detect(s.root)
 	s.db = db
 	s.journalMode = mode
 	return s, nil
 }
 
-// FS reports the detected underlying filesystem and the SQLite journal
-// mode in use (storage independence, D6: the store is a POSIX path, so
-// the mount may be local disk, a network share, USB media, or a VM shared
-// folder).
+// SetPool points the object store at pool (the wizard, or the dashboard's
+// "change pool" setting). The index stays in home.
+func (s *Store) SetPool(pool string) error {
+	poolAbs, err := filepath.Abs(pool)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Join(poolAbs, "store"), 0o755); err != nil {
+		return err
+	}
+	s.root = filepath.Join(poolAbs, "store")
+	s.poolSet = true
+	s.fs, _ = fsinfo.Detect(s.root)
+	return nil
+}
+
+// PoolSet reports whether a storage pool is configured.
+func (s *Store) PoolSet() bool { return s.poolSet }
+
+// FS reports the detected underlying filesystem of the storage pool and
+// the SQLite journal mode in use (storage independence, D6: the store is
+// a POSIX path, so the pool may be local disk, a network share, USB
+// media, or a VM shared folder).
 func (s *Store) FS() (fsinfo.Info, string) { return s.fs, s.journalMode }
+
+// migrateSchema upgrades old indexes in place (pre-0.2 machine indexes
+// have no last_backup column).
+func (s *Store) migrateSchema() error {
+	rows, err := s.db.Query(`PRAGMA table_info(machines)`)
+	if err != nil {
+		return err
+	}
+	hasLast := false
+	for rows.Next() {
+		var cid, notnull, pk int
+		var name, ctype string
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+			rows.Close()
+			return err
+		}
+		if name == "last_backup" {
+			hasLast = true
+		}
+	}
+	rows.Close()
+	if !hasLast {
+		if _, err := s.db.Exec(`ALTER TABLE machines ADD COLUMN last_backup INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 var schema = `
 CREATE TABLE IF NOT EXISTS objects (
@@ -83,10 +165,11 @@ CREATE TABLE IF NOT EXISTS objects (
   created INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS machines (
-  id      TEXT PRIMARY KEY,
-  name    TEXT NOT NULL,
-  os      TEXT NOT NULL,
-  created INTEGER NOT NULL
+  id          TEXT PRIMARY KEY,
+  name        TEXT NOT NULL,
+  os          TEXT NOT NULL,
+  created     INTEGER NOT NULL,
+  last_backup INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS files (
   id      TEXT PRIMARY KEY,
@@ -112,13 +195,17 @@ func ID(data []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// Put stores the blob, returning its content id. Identical content from any
-// machine resolves to the same id and a single on-disk copy (global dedup).
+// Put stores the blob, returning its content id. Identical content from
+// any machine resolves to the same id and a single on-disk copy (global
+// dedup). A BLANK pool (fresh install) rejects new data with ErrNoPool.
 func (s *Store) Put(data []byte) (string, error) {
 	id := ID(data)
 	p := objectPath(s.root, id)
 	if _, err := os.Stat(p); err == nil {
 		return id, nil // already present: dedup hit
+	}
+	if !s.poolSet {
+		return "", ErrNoPool
 	}
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		return "", err
@@ -168,6 +255,30 @@ func (s *Store) AddMachine(id, name, os string) error {
 	_, err := s.db.Exec(`INSERT OR REPLACE INTO machines(id, name, os, created)
 		VALUES(?,?,?,?)`, id, name, os, time.Now().Unix())
 	return err
+}
+
+// SetLastBackup stamps the machine's last successful backup (unix).
+func (s *Store) SetLastBackup(id string, ts int64) error {
+	_, err := s.db.Exec(`UPDATE machines SET last_backup=? WHERE id=?`, ts, id)
+	return err
+}
+
+// LastBackup returns the machine's last successful backup (unix); 0 =
+// never backed up.
+func (s *Store) LastBackup(id string) (int64, error) {
+	var ts int64
+	err := s.db.QueryRow(`SELECT last_backup FROM machines WHERE id=?`, id).Scan(&ts)
+	return ts, err
+}
+
+// IsStale reports whether a last-backup timestamp is older than
+// StaleDays (the tray's rotten-peanut threshold). A machine that never
+// backed up (0) is not stale yet.
+func IsStale(lastBackup int64, now time.Time) bool {
+	if lastBackup == 0 {
+		return false
+	}
+	return now.Sub(time.Unix(lastBackup, 0)) > StaleDays*24*time.Hour
 }
 
 // Machine returns the name/os of a machine.
@@ -220,15 +331,16 @@ func (s *Store) Integrity() (string, error) {
 
 // Machine is a registered client machine.
 type Machine struct {
-	ID      string
-	Name    string
-	OS      string
-	Created int64
+	ID         string
+	Name       string
+	OS         string
+	Created    int64
+	LastBackup int64
 }
 
 // Machines lists registered machines (oldest first).
 func (s *Store) Machines() ([]Machine, error) {
-	rows, err := s.db.Query(`SELECT id, name, os, created FROM machines ORDER BY created`)
+	rows, err := s.db.Query(`SELECT id, name, os, created, last_backup FROM machines ORDER BY created`)
 	if err != nil {
 		return nil, err
 	}
@@ -236,7 +348,7 @@ func (s *Store) Machines() ([]Machine, error) {
 	out := []Machine{}
 	for rows.Next() {
 		var m Machine
-		if err := rows.Scan(&m.ID, &m.Name, &m.OS, &m.Created); err != nil {
+		if err := rows.Scan(&m.ID, &m.Name, &m.OS, &m.Created, &m.LastBackup); err != nil {
 			return nil, err
 		}
 		out = append(out, m)

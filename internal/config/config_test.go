@@ -11,32 +11,71 @@ func TestDefaultsWhenMissing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Listen != ":9465" || c.DataDir != "/var/lib/peanut" || c.Hostname == "" {
-		t.Fatalf("unexpected defaults: %+v", c)
-	}
-	if c.TLS == nil || !*c.TLS {
-		t.Fatal("TLS default should be on")
-	}
-	if c.HighWaterMark != 0.9 {
-		t.Fatalf("high water = %f", c.HighWaterMark)
+	if c.Listen != ":9465" || c.DataDir != "/var/lib/peanut" || *c.TLS != true || c.HighWaterMark != 0.9 {
+		t.Fatalf("bad defaults: %+v", c)
 	}
 }
 
 func TestOverridesFromFile(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "peanut.toml")
-	if err := os.WriteFile(p, []byte("listen = \":8080\"\ndata_dir = \"/srv/peanut\"\n"), 0o644); err != nil {
+	toml := "listen = \":127.0.0.1:9090\"\ndata_dir = \"/srv/peanut\"\nhostname = \"my-shell\"\ntls = false\nhigh_water_mark = 0.7\nshell_name = \"My Shell\"\nadmin_user = \"root\"\nadmin_hash = \"pbkdf2:1\"\npool = \"/srv/pool\"\nbeacon_port = 12345\n"
+	if err := os.WriteFile(p, []byte(toml), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	c, err := Load(p)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Listen != ":8080" || c.DataDir != "/srv/peanut" {
-		t.Fatalf("overrides not applied: %+v", c)
+	if c.Listen != ":127.0.0.1:9090" || c.DataDir != "/srv/peanut" || c.Hostname != "my-shell" ||
+		*c.TLS != false || c.HighWaterMark != 0.7 || c.ShellName != "My Shell" ||
+		c.AdminUser != "root" || c.AdminHash != "pbkdf2:1" || c.Pool != "/srv/pool" ||
+		c.BeaconPort != 12345 {
+		t.Fatalf("bad parse: %+v", c)
 	}
-	// untouched fields keep defaults
-	if c.HighWaterMark != 0.9 {
-		t.Fatalf("unrelated default clobbered: %f", c.HighWaterMark)
+	if c.Version() != "0.2.0" {
+		t.Fatalf("version = %q", c.Version())
+	}
+}
+
+func TestPoolMigrationFromDataDir(t *testing.T) {
+	dir := t.TempDir()
+	// a pre-wizard config: no pool field, but data_dir already has a store
+	if err := os.MkdirAll(filepath.Join(dir, "store"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(dir, "peanut.toml")
+	if err := os.WriteFile(p, []byte("data_dir = \""+dir+"\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Pool != dir {
+		t.Fatalf("pool not migrated: %+v", c)
+	}
+	if !c.PoolSet() {
+		t.Fatal("PoolSet should be true after migration")
+	}
+}
+
+func TestSaveRoundTrip(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "sub", "peanut.toml")
+	in := Default()
+	in.ShellName = "Home Shell"
+	in.Pool = "/mnt/backup"
+	in.AdminUser = "admin"
+	in.AdminHash = "pbkdf2:9"
+	if err := Save(p, in); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ShellName != "Home Shell" || got.Pool != "/mnt/backup" ||
+		got.AdminUser != "admin" || got.AdminHash != "pbkdf2:9" {
+		t.Fatalf("roundtrip mismatch: %+v", got)
 	}
 }

@@ -33,11 +33,21 @@ command -v go &>/dev/null || { echo "go toolchain needed (apt install golang-go 
 cd "$SRC_DIR"
 go build -trimpath -ldflags "-s -w" -o "$BIN_DIR/peanutd.tmp" ./cmd/peanutd
 go build -trimpath -ldflags "-s -w" -o "$BIN_DIR/peanut.tmp"   ./cmd/peanut
+go build -trimpath -ldflags "-s -w" -o "$BIN_DIR/poolctl.tmp" ./cmd/poolctl
 mkdir -p /usr/local/bin
 install -m 0755 "$BIN_DIR/peanutd.tmp" "$BIN_DIR/peanutd"
 install -m 0755 "$BIN_DIR/peanut.tmp"  "$BIN_DIR/peanut"
+install -m 0755 "$BIN_DIR/poolctl.tmp" "$BIN_DIR/poolctl"
 install -m 0755 "$BIN_DIR/peanut" /usr/local/bin/peanut
-rm -f "$BIN_DIR/peanutd.tmp" "$BIN_DIR/peanut.tmp"
+rm -f "$BIN_DIR/peanutd.tmp" "$BIN_DIR/peanut.tmp" "$BIN_DIR/poolctl.tmp"
+# the daemon (user $USER) may invoke the privileged helper without a
+# password - it is the wizard's root-only step (map a network drive)
+cat > /etc/sudoers.d/peanut <<EOF
+$USER ALL=(root) NOPASSWD: /opt/peanut/poolctl *
+EOF
+chmod 0440 /etc/sudoers.d/peanut
+# mapping a network share needs cifs-utils (optional: local pool only)
+command -v mount.cifs &>/dev/null || log "cifs-utils not installed - 'apt install cifs-utils' to map a network drive"
 # mascot thumbnail for the web admin UI and desktop client
 install -d -m 0755 "$BIN_DIR/assets"
 install -m 0644 internal/api/mascot.png "$BIN_DIR/assets/mascot.png"
@@ -190,7 +200,7 @@ fi
 # browser (/api/pool/browse) can add/point at folders later
 # ---------------------------------------------------------------
 log "storage pool"
-mkdir -p "$DATA_DIR/store" "$DATA_DIR/work" "$CONF_DIR/certs"
+mkdir -p "$DATA_DIR/work" "$CONF_DIR/certs"   # store/ is created under the pool the wizard picks
 chown -R $USER:$USER "$DATA_DIR"
 chmod 0750 "$CONF_DIR/certs"; chown root:$USER "$CONF_DIR/certs"
 

@@ -1,30 +1,49 @@
+// Package config loads and saves the Peanut server configuration
+// (/etc/peanut/peanut.toml).
 package config
 
 import (
 	"os"
-	"time"
+	"path/filepath"
 
 	"github.com/BurntSushi/toml"
 )
 
 // Config is the Peanut server configuration (/etc/peanut/peanut.toml).
 type Config struct {
-	Listen        string `toml:"listen"`
-	DataDir       string `toml:"data_dir"`
-	Hostname      string `toml:"hostname"`
-	TLS           *bool  `toml:"tls"`
+	Listen        string  `toml:"listen"`
+	DataDir       string  `toml:"data_dir"`
+	Hostname      string  `toml:"hostname"`
+	TLS           *bool   `toml:"tls"`
 	HighWaterMark float64 `toml:"high_water_mark"`
 	// SQLiteJournalMode overrides the auto-detected journal mode
 	// ("" = auto: WAL on local disks, rollback journal on network or
 	// user-space mounts). See internal/fsinfo.
 	SQLiteJournalMode string `toml:"sqlite_journal_mode"`
-	// ShellName is the admin-facing name of this Shell (install question 1).
-	// Hostname is kept separately for the TLS certificate DNS name.
+	// ShellName is the admin-facing name of this Shell. Empty until the
+	// web wizard runs (fresh installs are thin: the wizard names the
+	// Shell).
 	ShellName string `toml:"shell_name"`
 	// AdminUser/AdminHash hold the dashboard admin login (PBKDF2 hash,
-	// see internal/auth). Both empty = admin not configured.
+	// see internal/auth). Both empty = admin not configured (the wizard
+	// creates it).
 	AdminUser string `toml:"admin_user"`
 	AdminHash string `toml:"admin_hash"`
+	// Pool is where backup data lives. Empty = BLANK: a fresh install has
+	// no pool yet and the web wizard picks one (a local folder or a
+	// mapped network drive). Pre-wizard configs (the pool used to be
+	// data_dir) are migrated in normalize: an existing <data_dir>/store
+	// is adopted as the pool.
+	Pool string `toml:"pool"`
+	// HelperPath is the privileged helper binary (poolctl) the wizard
+	// invokes for root-only ops (mapping a network drive, prepping a
+	// pool). The daemon runs it through a NOPASSWD sudoers entry.
+	HelperPath string `toml:"helper_path"`
+	// Beacon turns the LAN presence beacon on (UDP broadcast so client
+	// installs find the Shell without a subnet scan).
+	Beacon bool `toml:"beacon"`
+	// BeaconPort is the beacon's UDP port.
+	BeaconPort int `toml:"beacon_port"`
 }
 
 func Default() *Config {
@@ -35,8 +54,18 @@ func Default() *Config {
 		Hostname:      "peanut-server",
 		TLS:           &tls,
 		HighWaterMark: 0.9,
+		HelperPath:    "/opt/peanut/poolctl",
+		Beacon:        true,
+		BeaconPort:    9466,
 	}
 }
+
+// PoolSet reports whether a storage pool is configured.
+func (c *Config) PoolSet() bool { return c.Pool != "" }
+
+// SetupComplete reports whether the web wizard has finished: an admin
+// login exists and a storage pool is set.
+func (c *Config) SetupComplete() bool { return c.AdminHash != "" && c.PoolSet() }
 
 // Load reads the config file if present; missing file yields defaults.
 // Existing values in the file override defaults.
@@ -44,7 +73,7 @@ func Load(path string) (*Config, error) {
 	c := Default()
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
-		return c, nil
+		return c.normalize(), nil
 	}
 	if err != nil {
 		return nil, err
@@ -52,16 +81,37 @@ func Load(path string) (*Config, error) {
 	if _, err := toml.Decode(string(data), c); err != nil {
 		return nil, err
 	}
+	return c.normalize(), nil
+}
+
+// Save writes the config (the web wizard uses it after setup).
+func Save(path string, c *Config) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	f, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return toml.NewEncoder(f).Encode(c)
+}
+
+// normalize fills anything the file left unset, and migrates pre-wizard
+// configs: when no pool is set but data_dir already holds a store, the
+// pool is adopted there (the old single-directory layout).
+func (c *Config) normalize() *Config {
+	d := Default()
 	if c.Listen == "" {
-		c.Listen = Default().Listen
+		c.Listen = d.Listen
 	}
 	if c.DataDir == "" {
-		c.DataDir = Default().DataDir
+		c.DataDir = d.DataDir
 	}
 	if c.Hostname == "" {
 		h, herr := os.Hostname()
 		if herr != nil || h == "" {
-			c.Hostname = "peanut-server"
+			c.Hostname = d.Hostname
 		} else {
 			c.Hostname = h
 		}
@@ -71,17 +121,26 @@ func Load(path string) (*Config, error) {
 		c.TLS = &t
 	}
 	if c.HighWaterMark <= 0 {
-		c.HighWaterMark = 0.9
+		c.HighWaterMark = d.HighWaterMark
 	}
 	if c.ShellName == "" {
 		c.ShellName = c.Hostname
 	}
-	return c, nil
+	if c.Pool == "" {
+		if fi, err := os.Stat(filepath.Join(c.DataDir, "store")); err == nil && fi.IsDir() {
+			c.Pool = c.DataDir
+		}
+	}
+	if c.HelperPath == "" {
+		c.HelperPath = d.HelperPath
+	}
+	if c.BeaconPort <= 0 {
+		c.BeaconPort = d.BeaconPort
+	}
+	return c
 }
 
-func (c *Config) CertsDir() string  { return c.DataDir + "/certs" }
-func (c *Config) StoreDir() string  { return c.DataDir + "/store" }
-func (c *Config) MetaPath() string  { return c.DataDir + "/meta.sqlite" }
-func (c *Config) WorkDir() string   { return c.DataDir + "/work" }
-func (c *Config) Version() string   { return "0.1.0" }
-var _ = time.Second
+func (c *Config) CertsDir() string { return c.DataDir + "/certs" }
+func (c *Config) MetaPath() string { return c.DataDir + "/meta.sqlite" }
+func (c *Config) WorkDir() string  { return c.DataDir + "/work" }
+func (c *Config) Version() string  { return "0.2.0" }

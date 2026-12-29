@@ -27,6 +27,12 @@ func TestStorageIndependenceBackendNamesOnlyInFsinfo(t *testing.T) {
 			if strings.HasPrefix(p, filepath.Join(root, "internal", "fsinfo")) {
 				return nil
 			}
+			// The privileged mount layer names backends by necessity:
+			// it shells out to mount.cifs for the wizard's map-drive step.
+			if strings.HasPrefix(p, filepath.Join(root, "internal", "helper")) ||
+				strings.HasPrefix(p, filepath.Join(root, "cmd", "poolctl")) {
+				return nil
+			}
 			data, rerr := os.ReadFile(p)
 			if rerr != nil {
 				return nil
