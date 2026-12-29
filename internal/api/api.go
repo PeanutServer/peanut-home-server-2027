@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"log"
 	"math/big"
 	"net"
@@ -131,6 +132,25 @@ func (s *Server) isAdmin(r *http.Request) bool {
 		return false
 	}
 	return true
+}
+
+// authNut authenticates a backup request: an admin session, or a nut's
+// bearer token (issued at enroll). Returns the nut's machine id ("" for
+// admin) and whether the request is admin.
+func (s *Server) authNut(r *http.Request) (machineID string, admin bool, ok bool) {
+	if s.isAdmin(r) {
+		return "", true, true
+	}
+	tok := r.Header.Get("Authorization")
+	tok = strings.TrimPrefix(tok, "Bearer ")
+	if tok == "" {
+		return "", false, false
+	}
+	id, err := s.store.MachineByToken(tok)
+	if err != nil {
+		return "", false, false
+	}
+	return id, false, true
 }
 
 func (s *Server) routes() {
@@ -364,8 +384,9 @@ func (s *Server) routes() {
 			return
 		}
 		var req struct {
-			Name string `json:"name"`
-			OS   string `json:"os"`
+			Name     string `json:"name"`
+			OS       string `json:"os"`
+			Schedule string `json:"schedule"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Name == "" {
 			http.Error(w, "name required", http.StatusBadRequest)
@@ -382,7 +403,164 @@ func (s *Server) routes() {
 			http.Error(w, err.Error(), 500)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]string{"id": id, "name": req.Name, "token": hex.EncodeToString(tok)})
+		tokHex := hex.EncodeToString(tok)
+		if err := s.store.SetMachineToken(id, tokHex); err != nil {
+			http.Error(w, err.Error(), 500)
+			return
+		}
+		if req.Schedule != "" {
+			if err := s.store.SetSchedule(id, req.Schedule); err != nil {
+				http.Error(w, err.Error(), 500)
+				return
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"id": id, "name": req.Name, "token": tokHex})
+	})
+
+	// ---- Backup / restore: object + file endpoints (nut or admin) ----
+
+	s.mux.HandleFunc("PUT /api/objects/{sha}", func(w http.ResponseWriter, r *http.Request) {
+		sha := strings.ToLower(r.PathValue("sha"))
+		if len(sha) != 64 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "sha must be 64 hex chars"})
+			return
+		}
+		_, _, ok := s.authNut(r)
+		if !ok {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "not logged in"})
+			return
+		}
+		body, err := io.ReadAll(io.LimitReader(r.Body, store.ObjectSize+1))
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "read: " + err.Error()})
+			return
+		}
+		if len(body) == 0 || len(body) > store.ObjectSize {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "object must be 1..4 MiB"})
+			return
+		}
+		sum := store.ID(body)
+		if sum != sha {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "content does not match the sha in the URL"})
+			return
+		}
+		if s.store.Has(sha) {
+			writeJSON(w, http.StatusOK, map[string]any{"id": sha, "size": len(body), "existed": true})
+			return
+		}
+		id, err := s.store.Put(body)
+		if err == store.ErrNoPool {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": store.ErrNoPool.Error()})
+			return
+		}
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"id": id, "size": len(body), "existed": false})
+	})
+
+	s.mux.HandleFunc("GET /api/objects/{sha}", func(w http.ResponseWriter, r *http.Request) {
+		sha := strings.ToLower(r.PathValue("sha"))
+		if len(sha) != 64 {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "no such object"})
+			return
+		}
+		_, _, ok := s.authNut(r)
+		if !ok {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "not logged in"})
+			return
+		}
+		data, err := s.store.Get(sha)
+		if err != nil {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "no such object"})
+			return
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Write(data)
+	})
+
+	s.mux.HandleFunc("POST /api/files", func(w http.ResponseWriter, r *http.Request) {
+		machineID, admin, ok := s.authNut(r)
+		if !ok {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "not logged in"})
+			return
+		}
+		var req struct {
+			Path    string   `json:"path"`
+			Mtime   int64    `json:"mtime"`
+			Size    int64    `json:"size"`
+			Objects []string `json:"objects"`
+			Machine string   `json:"machine"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad json"})
+			return
+		}
+		m := machineID
+		if admin {
+			m = req.Machine
+		}
+		if m == "" || req.Path == "" || len(req.Objects) == 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "machine, path and objects are required"})
+			return
+		}
+		fid := store.FileID(m, req.Path)
+		if err := s.store.AddFile(fid, m, req.Path, req.Mtime, req.Size, req.Objects); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"id": fid})
+	})
+
+	s.mux.HandleFunc("GET /api/files", func(w http.ResponseWriter, r *http.Request) {
+		machineID, admin, ok := s.authNut(r)
+		if !ok {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "not logged in"})
+			return
+		}
+		q := r.URL.Query()
+		m := machineID
+		if admin {
+			m = q.Get("machine")
+		}
+		path := q.Get("path")
+		if m == "" || path == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "machine and path are required"})
+			return
+		}
+		f, err := s.store.FileRecord(m, path)
+		if err != nil {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "no such file"})
+			return
+		}
+		writeJSON(w, http.StatusOK, f)
+	})
+
+	s.mux.HandleFunc("POST /api/machines/backup", func(w http.ResponseWriter, r *http.Request) {
+		machineID, admin, ok := s.authNut(r)
+		if !ok {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "not logged in"})
+			return
+		}
+		var req struct {
+			Machine string `json:"machine"`
+		}
+		json.NewDecoder(r.Body).Decode(&req)
+		m := machineID
+		if admin {
+			m = req.Machine
+		}
+		if m == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "machine required"})
+			return
+		}
+		ts := time.Now().Unix()
+		if err := s.store.SetLastBackup(m, ts); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "last_backup": ts})
 	})
 
 	s.mux.HandleFunc("/api/status", func(w http.ResponseWriter, r *http.Request) {
@@ -481,14 +659,39 @@ func (s *Server) routes() {
 			OS         string `json:"os"`
 			Created    int64  `json:"created"`
 			LastBackup int64  `json:"last_backup"`
+			Schedule   string `json:"schedule"`
 			Stale      bool   `json:"stale"`
 		}
 		out := []m{}
 		for _, x := range machines {
 			out = append(out, m{ID: x.ID, Name: x.Name, OS: x.OS, Created: x.Created,
-				LastBackup: x.LastBackup, Stale: store.IsStale(x.LastBackup, now)})
+				LastBackup: x.LastBackup, Schedule: x.Schedule,
+				Stale: store.IsStale(x.LastBackup, now)})
 		}
 		writeJSON(w, http.StatusOK, out)
+	})
+
+	// POST /api/machines/schedule: a nut tells the Shell its backup
+	// schedule (the fallback record, DESIGN D7). The nut's own OS
+	// scheduler stays primary; this is the Shell's secondary view.
+	s.mux.HandleFunc("POST /api/machines/schedule", func(w http.ResponseWriter, r *http.Request) {
+		machineID, _, ok := s.authNut(r)
+		if !ok || machineID == "" {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "not logged in"})
+			return
+		}
+		var req struct {
+			Schedule string `json:"schedule"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad json"})
+			return
+		}
+		if err := s.store.SetSchedule(machineID, req.Schedule); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"id": machineID, "schedule": req.Schedule})
 	})
 
 	s.mux.HandleFunc("/api/login", func(w http.ResponseWriter, r *http.Request) {

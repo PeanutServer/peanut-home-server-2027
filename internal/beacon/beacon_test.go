@@ -1,6 +1,7 @@
 package beacon
 
 import (
+	"encoding/json"
 	"strconv"
 	"sync/atomic"
 	"testing"
@@ -84,4 +85,69 @@ func TestStartDynamicName(t *testing.T) {
 	waitFor("First Shell")
 	name.Store("Second Shell")
 	waitFor("Second Shell")
+}
+
+// TestBackupFrameFields checks a nudge frame carries the right fields and
+// marshals them (an old client that only reads shell/port still works).
+func TestBackupFrameFields(t *testing.T) {
+	ad := BackupFrame("TestShell", "kitchen-pc", "cafe0001deadbeef", 9465)
+	if ad.Kind != KindBackup {
+		t.Fatalf("Kind = %q, want %q", ad.Kind, KindBackup)
+	}
+	if ad.Nut != "kitchen-pc" {
+		t.Fatalf("Nut = %q", ad.Nut)
+	}
+	if ad.Nonce != "cafe0001deadbeef" {
+		t.Fatalf("Nonce = %q", ad.Nonce)
+	}
+	if ad.Shell != "TestShell" || ad.Port != 9465 || ad.Ver != 1 {
+		t.Fatalf("bad frame: %+v", ad)
+	}
+	b, err := json.Marshal(ad)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	if m["kind"] != "backup" || m["nut"] != "kitchen-pc" || m["shell"] != "TestShell" || m["port"] != float64(9465) {
+		t.Fatalf("marshalled frame missing fields: %s", b)
+	}
+}
+
+// TestDiscoverSkipsBackupNudge covers the nudge/presence separation: a
+// fallback nudge frame is NOT a presence ad, so Discover skips it and
+// keeps listening until a real presence ad arrives.
+func TestDiscoverSkipsBackupNudge(t *testing.T) {
+	done := make(chan discoverResult, 1)
+	go func() {
+		ad, ip, err := Discover(4 * time.Second)
+		var ipStr string
+		if ip != nil {
+			ipStr = ip.String()
+		}
+		done <- discoverResult{ad, ipStr, err}
+	}()
+	time.Sleep(150 * time.Millisecond) // let the listener settle
+	// A nudge for another nut must be skipped, not "the Shell is here".
+	if err := Send(BackupFrame("TestShell", "other-nut", "deadbeefcafe0001", 9465), []string{"127.0.0.1:" + strconv.Itoa(Port)}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(250 * time.Millisecond) // let Discover read + skip the nudge
+	// A real presence ad, then Discover must return IT (not the nudge).
+	if err := Send(Ad{Shell: "TestShell", Port: 9465}, []string{"127.0.0.1:" + strconv.Itoa(Port)}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case r := <-done:
+		if r.err != nil {
+			t.Fatal(r.err)
+		}
+		if r.ad.Shell != "TestShell" || r.ad.Port != 9465 || r.ad.Kind != KindPresence {
+			t.Fatalf("expected the presence ad, got %+v", r.ad)
+		}
+	case <-time.After(6 * time.Second):
+		t.Fatal("discover timed out")
+	}
 }

@@ -21,10 +21,29 @@ const (
 )
 
 // Ad is one beacon frame (ver 1).
+//
+// Kind is empty (or "presence") for a presence ad. Kind "backup" is the
+// Shell's fallback nudge (DESIGN D7): a frame addressed to one nut telling
+// it its scheduled backup window has passed without a new backup. Old
+// clients ignore the extra fields (omitempty); their Discover still reads
+// Shell/Port from a nudge frame harmlessly.
 type Ad struct {
 	Shell string `json:"shell"` // the Shell's display name
 	Port  int    `json:"port"`  // the Shell's HTTPS API port
 	Ver   int    `json:"ver"`
+	Kind  string `json:"kind,omitempty"`  // "" / "presence" | "backup"
+	Nut   string `json:"nut,omitempty"`   // target nut name (kind "backup")
+	Nonce string `json:"nonce,omitempty"` // unique per nudge (idempotency)
+}
+
+const (
+	KindPresence = ""       // a plain presence ad
+	KindBackup   = "backup" // a fallback nudge to a scheduled nut
+)
+
+// BackupFrame builds a fallback nudge frame for the named nut.
+func BackupFrame(shell, nut, nonce string, apiPort int) Ad {
+	return Ad{Shell: shell, Port: apiPort, Ver: 1, Kind: KindBackup, Nut: nut, Nonce: nonce}
 }
 
 // BroadcastAddrs are the frame's default destinations (host:port).
@@ -46,7 +65,7 @@ func open() (*net.UDPConn, error) {
 	if err != nil {
 		return nil, err
 	}
-	setBroadcast(conn)
+	SetBroadcast(conn)
 	return conn, nil
 }
 
@@ -146,7 +165,9 @@ func Discover(timeout time.Duration) (Ad, net.IP, error) {
 			break // timeout (or a fatal socket error)
 		}
 		var ad Ad
-		if json.Unmarshal(buf[:n], &ad) != nil || ad.Ver != 1 || ad.Shell == "" {
+		// A nudge frame (kind "backup") is not a presence ad; skip it so a
+		// fallback ping never masquerades as "the Shell is here".
+		if json.Unmarshal(buf[:n], &ad) != nil || ad.Ver != 1 || ad.Shell == "" || ad.Kind == KindBackup {
 			continue
 		}
 		return ad, from.IP, nil

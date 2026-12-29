@@ -7,9 +7,10 @@ import (
 	"syscall"
 )
 
-// setBroadcast lets the socket reach 255.255.255.255 (Linux is
-// conservative about broadcast by default).
-func setBroadcast(conn net.PacketConn) {
+// SetBroadcast lets the socket reach (and receive from) 255.255.255.255.
+// Linux is conservative about broadcast by default; a nut's `peanut watch`
+// nudge listener needs this to hear the Shell's broadcast frames.
+func SetBroadcast(conn net.PacketConn) {
 	f, ok := conn.(*net.UDPConn)
 	if !ok {
 		return

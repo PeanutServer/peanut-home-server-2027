@@ -2,14 +2,19 @@ package main
 
 import (
 	"bufio"
+	"bytes"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -17,6 +22,10 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/BurntSushi/toml"
+	"github.com/peanut-hs/peanut/internal/beacon"
+	"github.com/peanut-hs/peanut/internal/store"
 )
 
 func main() {
@@ -67,6 +76,21 @@ func main() {
 			}
 		}
 		doEnroll(*server, *ca, *insecure, name)
+	case "backup":
+		dir := fs.Arg(0)
+		doBackup(*server, *ca, *insecure, dir)
+	case "restore":
+		srcPath := fs.Arg(0)
+		dest := ""
+		if fs.NArg() >= 2 {
+			dest = fs.Arg(1)
+		}
+		doRestore(*server, *ca, *insecure, srcPath, dest)
+	case "schedule":
+		when := fs.Arg(0)
+		doSchedule(*server, *ca, *insecure, when)
+	case "watch":
+		doWatch(*insecure, fs.Arg(0))
 	case "version":
 		fmt.Println("peanut 0.2.0")
 	case "help", "--help", "-h":
@@ -399,6 +423,10 @@ usage:
   peanut status                 server status (shell name, store, nuts)
   peanut health                 capacity + integrity health
   peanut machines               registered nuts
+  peanut backup <dir>           back up a directory tree into the Shell
+  peanut restore <path> [dest]  restore a backed-up file from the Shell
+  peanut schedule <when>        tell the Shell this nut's backup schedule
+  peanut watch <dir>          listen for Shell backup nudges (D7 fallback; OS scheduler is primary)
   peanut version                client version
   peanut help                   this help
 
@@ -463,5 +491,426 @@ func osName() string {
 		return "macos"
 	default:
 		return "linux"
+	}
+}
+
+// ---- backup / restore (Phase 2) ----
+
+type clientCfg struct {
+	Server string `toml:"server"`
+	Name   string `toml:"name"`
+	Token  string `toml:"token"`
+	CAFile string `toml:"ca_file"`
+}
+
+func loadClientConfig() clientCfg {
+	dir, err := clientConfigDir()
+	if err != nil {
+		return clientCfg{}
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "client.toml"))
+	if err != nil {
+		return clientCfg{}
+	}
+	var c clientCfg
+	if err := toml.Unmarshal(b, &c); err != nil {
+		return clientCfg{}
+	}
+	return c
+}
+
+func resolvedServer(serverFlag, caFlag string) (server, ca, token string) {
+	cfg := loadClientConfig()
+	server = serverFlag
+	if server == "" && cfg.Server != "" {
+		server = cfg.Server
+	}
+	ca = caFlag
+	if ca == "" && cfg.CAFile != "" {
+		ca = cfg.CAFile
+	}
+	return server, ca, cfg.Token
+}
+
+type manifestEntry struct {
+	Mtime   int64    `json:"mtime"`
+	Size    int64    `json:"size"`
+	Path    string   `json:"path"`
+	Objects []string `json:"objects"`
+}
+
+func manifestPath() (string, error) {
+	dir, err := clientConfigDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "manifest.json"), nil
+}
+
+func loadManifest() map[string]manifestEntry {
+	p, err := manifestPath()
+	if err != nil {
+		return map[string]manifestEntry{}
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return map[string]manifestEntry{}
+	}
+	m := map[string]manifestEntry{}
+	json.Unmarshal(b, &m)
+	return m
+}
+
+func saveManifest(m map[string]manifestEntry) {
+	p, err := manifestPath()
+	if err != nil {
+		return
+	}
+	b, _ := json.MarshalIndent(m, "", "  ")
+	os.WriteFile(p, b, 0o600)
+}
+
+// authed issues a request carrying the nut's bearer token.
+func authed(client *http.Client, method, url, token, ctype string, body io.Reader) (*http.Response, error) {
+	req, err := http.NewRequest(method, url, body)
+	if err != nil {
+		return nil, err
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	if ctype != "" {
+		req.Header.Set("Content-Type", ctype)
+	}
+	return client.Do(req)
+}
+
+func uploadObject(client *http.Client, server, token, sha string, data []byte) (existed bool, err error) {
+	resp, err := authed(client, http.MethodPut,
+		strings.TrimSuffix(server, "/")+"/api/objects/"+sha, token, "application/octet-stream", bytes.NewReader(data))
+	if err != nil {
+		return false, err
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		return false, fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
+	}
+	var r struct {
+		Existed bool `json:"existed"`
+	}
+	json.Unmarshal(b, &r)
+	return r.Existed, nil
+}
+
+// backupFile chunks a file into content-addressed objects, uploads the ones
+// not already uploaded this run, and returns its ordered object list.
+func backupFile(client *http.Client, server, token string, abs string, uploaded map[string]bool) (objects []string, newChunks, dupChunks int, newBytes int64, err error) {
+	f, err := os.Open(abs)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	buf := make([]byte, store.ObjectSize)
+	for {
+		n, rerr := io.ReadFull(f, buf)
+		if n > 0 {
+			chunk := buf[:n]
+			sum := sha256.Sum256(chunk)
+			sha := hex.EncodeToString(sum[:])
+			objects = append(objects, sha)
+			if !uploaded[sha] {
+				existed, uerr := uploadObject(client, server, token, sha, chunk)
+				if uerr != nil {
+					return nil, 0, 0, 0, uerr
+				}
+				uploaded[sha] = true
+				if existed {
+					dupChunks++
+				} else {
+					newChunks++
+					newBytes += int64(len(chunk))
+				}
+			} else {
+				dupChunks++
+			}
+		}
+		if rerr == io.EOF || rerr == io.ErrUnexpectedEOF {
+			break
+		}
+		if rerr != nil {
+			return nil, 0, 0, 0, rerr
+		}
+	}
+	return
+}
+
+func humanBytes(n int64) string {
+	const unit = 1024
+	if n < unit {
+		return fmt.Sprintf("%d B", n)
+	}
+	div, exp := int64(unit), 0
+	for m := n / unit; m >= unit; m /= unit {
+		div *= unit
+		exp++
+	}
+	return fmt.Sprintf("%.1f %ciB", float64(n)/float64(div), "KMGTPE"[exp])
+}
+
+type backupStats struct {
+	FilesChanged int
+	FilesSkipped int
+	NewChunks    int
+	DupChunks    int
+	NewBytes     int64
+}
+
+// runBackup walks absDir, uploads changed files as content-addressed
+// objects, registers them in the Shell's file index, and stamps the
+// machine's last-backup. Shared by the one-shot `peanut backup` CLI and
+// the persistent `peanut watch` fallback listener.
+func runBackup(absDir, server, token string, client *http.Client) (backupStats, error) {
+	var st backupStats
+	uploaded := map[string]bool{}
+	m := loadManifest()
+	werr := filepath.WalkDir(absDir, func(p string, d fs.DirEntry, werr error) error {
+		if werr != nil {
+			return nil
+		}
+		if d.IsDir() || d.Type()&fs.ModeSymlink != 0 {
+			return nil
+		}
+		info, ierr := d.Info()
+		if ierr != nil {
+			return nil
+		}
+		rel, rerr := filepath.Rel(absDir, p)
+		if rerr != nil {
+			return nil
+		}
+		mtime := info.ModTime().Unix()
+		size := info.Size()
+		if e, ok := m[p]; ok && e.Mtime == mtime && e.Size == size {
+			st.FilesSkipped++
+			return nil
+		}
+		objects, nc, dc, nb, uerr := backupFile(client, server, token, p, uploaded)
+		if uerr != nil {
+			return uerr
+		}
+		payload, _ := json.Marshal(map[string]any{
+			"path": rel, "mtime": mtime, "size": size, "objects": objects,
+		})
+		resp, perr := authed(client, http.MethodPost,
+			strings.TrimSuffix(server, "/")+"/api/files", token, "application/json", bytes.NewReader(payload))
+		if perr != nil {
+			return perr
+		}
+		rb, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return fmt.Errorf("register file: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(rb)))
+		}
+		st.FilesChanged++
+		st.NewChunks += nc
+		st.DupChunks += dc
+		st.NewBytes += nb
+		m[p] = manifestEntry{Mtime: mtime, Size: size, Path: rel, Objects: objects}
+		return nil
+	})
+	if werr != nil {
+		return st, werr
+	}
+	// Stamp the machine's last-backup: the Shell's schedule monitor and
+	// stale detection read it to decide when the nut is overdue.
+	resp, err := authed(client, http.MethodPost,
+		strings.TrimSuffix(server, "/")+"/api/machines/backup", token, "application/json", bytes.NewReader([]byte("{}")))
+	if err != nil {
+		return st, err
+	}
+	rb, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return st, fmt.Errorf("stamping backup: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(rb)))
+	}
+	saveManifest(m)
+	return st, nil
+}
+
+func doBackup(serverFlag, caFlag string, insecure bool, dir string) {
+	if dir == "" {
+		fatal(fmt.Errorf("usage: peanut backup <directory>"))
+	}
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		fatal(err)
+	}
+	server, ca, token := resolvedServer(serverFlag, caFlag)
+	if server == "" {
+		fatal(fmt.Errorf("no server - run: peanut enroll, or pass --server"))
+	}
+	if token == "" {
+		fatal(fmt.Errorf("not enrolled (no token found) - run: peanut enroll first"))
+	}
+	client := newClient(server, ca, insecure)
+	st, err := runBackup(absDir, server, token, client)
+	if err != nil {
+		fatal(err)
+	}
+	fmt.Printf("Backed up %s into the Shell\n", dir)
+	fmt.Printf("  files:   %d changed, %d unchanged (skipped)\n", st.FilesChanged, st.FilesSkipped)
+	fmt.Printf("  objects: %d new (%s), %d dedup hits\n", st.NewChunks, humanBytes(st.NewBytes), st.DupChunks)
+}
+
+func doRestore(serverFlag, caFlag string, insecure bool, src, dest string) {
+	if src == "" {
+		fatal(fmt.Errorf("usage: peanut restore <path-on-shell> [destination]"))
+	}
+	server, ca, token := resolvedServer(serverFlag, caFlag)
+	if server == "" {
+		fatal(fmt.Errorf("no server - run: peanut enroll, or pass --server"))
+	}
+	if token == "" {
+		fatal(fmt.Errorf("not enrolled (no token found) - run: peanut enroll first"))
+	}
+	client := newClient(server, ca, insecure)
+	u := strings.TrimSuffix(server, "/") + "/api/files?path=" + url.QueryEscape(src)
+	resp, err := authed(client, http.MethodGet, u, token, "", nil)
+	if err != nil {
+		fatal(err)
+	}
+	rb, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		fatal(fmt.Errorf("no such file on the Shell: %s", strings.TrimSpace(string(rb))))
+	}
+	var f struct {
+		Objects []string `json:"objects"`
+		Size    int64    `json:"size"`
+	}
+	if err := json.Unmarshal(rb, &f); err != nil {
+		fatal(err)
+	}
+	out := dest
+	if out == "" {
+		cwd, _ := os.Getwd()
+		out = filepath.Join(cwd, filepath.FromSlash(src))
+	}
+	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
+		fatal(err)
+	}
+	of, err := os.Create(out)
+	if err != nil {
+		fatal(err)
+	}
+	defer of.Close()
+	for _, sha := range f.Objects {
+		or, err := authed(client, http.MethodGet,
+			strings.TrimSuffix(server, "/")+"/api/objects/"+sha, token, "", nil)
+		if err != nil {
+			fatal(err)
+		}
+		if or.StatusCode != http.StatusOK {
+			or.Body.Close()
+			fatal(fmt.Errorf("fetching object %s: HTTP %d", sha, or.StatusCode))
+		}
+		if _, err := io.Copy(of, or.Body); err != nil {
+			or.Body.Close()
+			fatal(err)
+		}
+		or.Body.Close()
+	}
+	fmt.Printf("Restored %s (%s) to %s\n", src, humanBytes(f.Size), out)
+}
+
+// doSchedule tells the Shell this nut's backup schedule (DESIGN D7). The
+// nut's own OS scheduler (systemd timer / Task Scheduler) stays primary;
+// the Shell keeps the schedule as the secondary fallback record.
+func doSchedule(serverFlag, caFlag string, insecure bool, when string) {
+	if when == "" {
+		fatal(fmt.Errorf("usage: peanut schedule <when>  (e.g. peanut schedule 10:00)"))
+	}
+	server, ca, token := resolvedServer(serverFlag, caFlag)
+	if server == "" {
+		fatal(fmt.Errorf("no server - run: peanut enroll, or pass --server"))
+	}
+	if token == "" {
+		fatal(fmt.Errorf("not enrolled (no token found) - run: peanut enroll first"))
+	}
+	client := newClient(server, ca, insecure)
+	payload, _ := json.Marshal(map[string]string{"schedule": when})
+	resp, err := authed(client, http.MethodPost,
+		strings.TrimSuffix(server, "/")+"/api/machines/schedule", token, "application/json", bytes.NewReader(payload))
+	if err != nil {
+		fatal(err)
+	}
+	rb, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		fatal(fmt.Errorf("set schedule: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(rb))))
+	}
+	fmt.Printf("Told the Shell: back up this nut at %s\n", when)
+	fmt.Println("(the nut's own scheduler runs it; the Shell keeps this as the fallback record)")
+}
+
+// doWatch is the nut's persistent fallback listener (DESIGN D7). It listens
+// on the beacon port for the Shell's backup-nudge frames addressed to this
+// nut and runs a backup when one arrives (idempotent by nonce). The nut's
+// own OS scheduler (cron / systemd timer / Task Scheduler) runs
+// `peanut backup` on schedule (primary); this catches the case where that
+// missed - a power cycle, a scheduler that didn't fire, clock skew.
+func doWatch(insecure bool, dir string) {
+	if dir == "" {
+		fatal(fmt.Errorf("usage: peanut watch <directory>  (runs until stopped)"))
+	}
+	cfg := loadClientConfig()
+	server, ca, token := resolvedServer("", "")
+	if server == "" {
+		fatal(fmt.Errorf("no server - run: peanut enroll, or pass --server"))
+	}
+	if token == "" {
+		fatal(fmt.Errorf("not enrolled (no token found) - run: peanut enroll first"))
+	}
+	if cfg.Name == "" {
+		fatal(fmt.Errorf("no machine name in the client config - run: peanut enroll first"))
+	}
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		fatal(err)
+	}
+	client := newClient(server, ca, insecure)
+	conn, err := net.ListenUDP("udp4", &net.UDPAddr{Port: beacon.Port})
+	if err != nil {
+		fatal(fmt.Errorf("beacon port busy: %w (is another peanut listener running?)", err))
+	}
+	defer conn.Close()
+	beacon.SetBroadcast(conn)
+	fmt.Printf("peanut watch: listening for Shell nudges for nut %q (Ctrl-C to stop)\n", cfg.Name)
+	fmt.Printf("  backing up %s on nudge (your OS scheduler is primary)\n", absDir)
+	buf := make([]byte, 1024)
+	lastNonce := ""
+	for {
+		_ = conn.SetReadDeadline(time.Now().Add(time.Second))
+		n, from, rerr := conn.ReadFromUDP(buf)
+		if rerr != nil {
+			continue // read timeout (loop continues) or a transient socket hiccup
+		}
+		var ad beacon.Ad
+		if json.Unmarshal(buf[:n], &ad) != nil || ad.Kind != beacon.KindBackup || ad.Nut != cfg.Name {
+			continue
+		}
+		if ad.Nonce == "" || ad.Nonce == lastNonce {
+			continue // not a nudge, or already acted on
+		}
+		lastNonce = ad.Nonce
+		fmt.Printf("\n[nudge %s from %s] running backup...\n", ad.Nonce, from.IP)
+		st, berr := runBackup(absDir, server, token, client)
+		if berr != nil {
+			fmt.Printf("  backup failed: %v (will retry on the next nudge)\n", berr)
+			continue
+		}
+		fmt.Printf("  files: %d changed, %d skipped; objects: %d new (%s), %d dedup\n",
+			st.FilesChanged, st.FilesSkipped, st.NewChunks, humanBytes(st.NewBytes), st.DupChunks)
 	}
 }

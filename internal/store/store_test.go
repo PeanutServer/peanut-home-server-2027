@@ -128,3 +128,66 @@ func TestObjectPathFanout(t *testing.T) {
 	}
 	_ = os.Remove
 }
+func TestMachineToken(t *testing.T) {
+	s := openTemp(t)
+	if err := s.AddMachine("m-1", "office-pc", "windows"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetMachineToken("m-1", "tok123"); err != nil {
+		t.Fatal(err)
+	}
+	id, err := s.MachineByToken("tok123")
+	if err != nil || id != "m-1" {
+		t.Fatalf("MachineByToken = %q, %v", id, err)
+	}
+	if _, err := s.MachineByToken("nope"); err == nil {
+		t.Fatal("expected error for unknown token")
+	}
+}
+
+func TestFileIDAndRecord(t *testing.T) {
+	s := openTemp(t)
+	id := FileID("m-1", "docs/a.txt")
+	if id == FileID("m-1", "docs/b.txt") {
+		t.Fatal("different paths, same id")
+	}
+	if id != FileID("m-1", "docs/a.txt") {
+		t.Fatal("FileID not deterministic")
+	}
+	if err := s.AddFile(id, "m-1", "docs/a.txt", 123, 456, []string{"obj1", "obj2"}); err != nil {
+		t.Fatal(err)
+	}
+	f, err := s.FileRecord("m-1", "docs/a.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.Path != "docs/a.txt" || len(f.Objects) != 2 || f.Objects[1] != "obj2" {
+		t.Fatalf("unexpected file record: %+v", f)
+	}
+}
+
+func TestMachineSchedule(t *testing.T) {
+	s := openTemp(t)
+	if err := s.AddMachine("m-1", "office-pc", "windows"); err != nil {
+		t.Fatal(err)
+	}
+	machines, _ := s.Machines()
+	if machines[0].Schedule != "" {
+		t.Fatalf("new machine schedule = %q, want empty", machines[0].Schedule)
+	}
+	if err := s.SetSchedule("m-1", "10:00"); err != nil {
+		t.Fatal(err)
+	}
+	machines, _ = s.Machines()
+	if machines[0].Schedule != "10:00" {
+		t.Fatalf("schedule = %q, want 10:00", machines[0].Schedule)
+	}
+	// unknown machine: silent no-op, no error (consistent with SetLastBackup)
+	if err := s.SetSchedule("m-x", "09:00"); err != nil {
+		t.Fatalf("SetSchedule unknown machine: %v", err)
+	}
+	machines, _ = s.Machines()
+	if len(machines) != 1 {
+		t.Fatalf("no-op update should not create a machine, got %d", len(machines))
+	}
+}

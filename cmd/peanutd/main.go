@@ -11,11 +11,13 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/peanut-hs/peanut/internal/api"
 	"github.com/peanut-hs/peanut/internal/auth"
 	"github.com/peanut-hs/peanut/internal/beacon"
 	"github.com/peanut-hs/peanut/internal/config"
+	"github.com/peanut-hs/peanut/internal/schedule"
 	"github.com/peanut-hs/peanut/internal/store"
 )
 
@@ -66,15 +68,25 @@ func main() {
 	// The name is read live so the setup wizard's rename propagates
 	// on the next frame.
 	beaconStop := make(chan struct{})
-	if cfg.Beacon {
-		apiPort := 9465
-		if _, p, err := net.SplitHostPort(cfg.Listen); err == nil {
-			if n, err := strconv.Atoi(p); err == nil {
-				apiPort = n
-			}
+	apiPort := 9465
+	if _, p, err := net.SplitHostPort(cfg.Listen); err == nil {
+		if n, err := strconv.Atoi(p); err == nil {
+			apiPort = n
 		}
+	}
+	if cfg.Beacon {
 		beacon.Start(func() string { return cfg.ShellName }, apiPort, beacon.Interval, beaconStop)
 		log.Printf("beacon: advertising every %s on udp/%d", beacon.Interval, beacon.Port)
+
+		// Backup fallback monitor (DESIGN D7): the nut's own OS
+		// scheduler is primary; this nudges any nut that lapses its
+		// declared backup window, over the same beacon channel. The
+		// Shell name is read live so the wizard's rename propagates.
+		go schedule.Run(st, func(nut, nonce string) {
+			log.Printf("schedule: nudging nut %q to run its backup (nonce %s)", nut, nonce)
+			_ = beacon.Send(beacon.BackupFrame(cfg.ShellName, nut, nonce, apiPort), beacon.BroadcastAddrs())
+		}, 30*time.Second, time.Now, beaconStop)
+		log.Println("schedule: nudging nuts that lapse a backup window (D7 fallback)")
 	}
 
 	sig := make(chan os.Signal, 1)

@@ -174,6 +174,41 @@ centralized management, and complete bare-metal recovery over the LAN.
   round-trip. 31 tests green (counted with subtests). Deployed to dev box (peanutd + poolctl
   in /opt/peanut, sudoers entry, restarted as user peanut).
 
+- 2026-12-29: Backup/restore path + D7 client-primary schedule with a
+  Shell fallback nudge (user). DESIGN.md D7 documents the model.
+  - Object endpoints (the actual backup/restore path; D6.1 dedup):
+    PUT/GET /api/objects/{sha} (content-addressed, one copy per unique
+    blob); POST /api/files + GET /api/files register/list a machine's
+    file manifest (name + sha + size); POST /api/machines/backup stamps
+    a machine's last-backup time.
+  - Client: `peanut backup <dir>` walks a directory, PUTs each changed
+    file's bytes by sha256 (skips already-present objects), registers the
+    manifest, stamps last-backup. `peanut restore <machine> [--target]`
+    lists the machine's files and GETs each object back.
+  - Scheduling is CLIENT-PRIMARY (D7): the nut's own OS scheduler
+    (systemd timer / Task Scheduler) runs `peanut backup` on schedule.
+    `peanut schedule <when>` (e.g. 10:00) tells the Shell the window
+    (POST /api/machines/schedule) so the Shell keeps the fallback record.
+  - Shell FALLBACK nudge: new internal/schedule package runs a 30s
+    monitor (peanutd) that finds scheduled nuts whose window has lapsed
+    by > OverdueGrace (5 min, clock-skew/slow-backup headroom) and
+    broadcasts a beacon nudge: a frame with kind "backup", the nut name,
+    and a nonce. The nut's `peanut watch <dir>` (persistent listener)
+    catches its own nudge and runs a backup; the nonce makes it
+    idempotent (a retransmit or a second missed tick is not a second
+    backup). The nudge is a one-way UDP poke - no open TCP connection
+    needed, so a nut behind NAT still gets it.
+  - Beacon: Ad gains optional kind/nut/nonce (omitempty - old clients
+    read shell/port harmlessly); BackupFrame() builds a nudge; Discover()
+    skips kind "backup" frames so a nudge never masquerades as a presence
+    ad.
+  - Web UI: the storage-pool picker + folder rows show a peanut folder
+    icon (cosmetic). Pool stays BLANK by default (no implicit default).
+  - Tests: 43 green (was 31) - object/file/backup/schedule endpoints,
+    schedule monitor (overdue-nudge, dedup-same-window, re-nudge-next-
+    window, no-schedule, never-backed-up), BackupFrame fields,
+    Discover-skips-nudge. Not yet deployed.
+
 ## Files
 
 - STATUS.md - this file

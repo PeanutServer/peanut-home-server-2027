@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -26,6 +27,12 @@ const (
 	// the tray shows the rotten black peanut (no new backups = the nut is
 	// going bad).
 	StaleDays = 30
+
+	// OverdueGrace: once a nut's scheduled backup time has passed by this
+	// much with no new backup, the Shell considers it overdue and nudges
+	// it (DESIGN D7 fallback). 5 minutes covers clock skew and a slow
+	// backup that is still in progress.
+	OverdueGrace = 5 * time.Minute
 )
 
 // ErrNoPool: Put while the pool is BLANK (fresh install, wizard pending).
@@ -137,6 +144,8 @@ func (s *Store) migrateSchema() error {
 		return err
 	}
 	hasLast := false
+	hasToken := false
+	hasSched := false
 	for rows.Next() {
 		var cid, notnull, pk int
 		var name, ctype string
@@ -148,10 +157,26 @@ func (s *Store) migrateSchema() error {
 		if name == "last_backup" {
 			hasLast = true
 		}
+		if name == "token" {
+			hasToken = true
+		}
+		if name == "schedule" {
+			hasSched = true
+		}
 	}
 	rows.Close()
 	if !hasLast {
 		if _, err := s.db.Exec(`ALTER TABLE machines ADD COLUMN last_backup INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return err
+		}
+	}
+	if !hasToken {
+		if _, err := s.db.Exec(`ALTER TABLE machines ADD COLUMN token TEXT`); err != nil {
+			return err
+		}
+	}
+	if !hasSched {
+		if _, err := s.db.Exec(`ALTER TABLE machines ADD COLUMN schedule TEXT NOT NULL DEFAULT ''`); err != nil {
 			return err
 		}
 	}
@@ -169,7 +194,9 @@ CREATE TABLE IF NOT EXISTS machines (
   name        TEXT NOT NULL,
   os          TEXT NOT NULL,
   created     INTEGER NOT NULL,
-  last_backup INTEGER NOT NULL DEFAULT 0
+  last_backup INTEGER NOT NULL DEFAULT 0,
+  token       TEXT,
+  schedule    TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS files (
   id      TEXT PRIMARY KEY,
@@ -257,6 +284,20 @@ func (s *Store) AddMachine(id, name, os string) error {
 	return err
 }
 
+// SetMachineToken stores the nut's bearer token (issued at enroll).
+// Object and file endpoints authenticate the nut with it.
+func (s *Store) SetMachineToken(id, tok string) error {
+	_, err := s.db.Exec(`UPDATE machines SET token=? WHERE id=?`, tok, id)
+	return err
+}
+
+// MachineByToken resolves a nut bearer token to its machine id.
+func (s *Store) MachineByToken(tok string) (string, error) {
+	var id string
+	err := s.db.QueryRow(`SELECT id FROM machines WHERE token=?`, tok).Scan(&id)
+	return id, err
+}
+
 // SetLastBackup stamps the machine's last successful backup (unix).
 func (s *Store) SetLastBackup(id string, ts int64) error {
 	_, err := s.db.Exec(`UPDATE machines SET last_backup=? WHERE id=?`, ts, id)
@@ -271,6 +312,14 @@ func (s *Store) LastBackup(id string) (int64, error) {
 	return ts, err
 }
 
+// SetSchedule stores the nut's self-declared backup schedule (free form:
+// a time like "10:00" or a cron expression). The Shell keeps it as the
+// fallback record; the nut's own OS scheduler is primary (DESIGN D7).
+func (s *Store) SetSchedule(id, schedule string) error {
+	_, err := s.db.Exec(`UPDATE machines SET schedule=? WHERE id=?`, schedule, id)
+	return err
+}
+
 // IsStale reports whether a last-backup timestamp is older than
 // StaleDays (the tray's rotten-peanut threshold). A machine that never
 // backed up (0) is not stale yet.
@@ -279,6 +328,74 @@ func IsStale(lastBackup int64, now time.Time) bool {
 		return false
 	}
 	return now.Sub(time.Unix(lastBackup, 0)) > StaleDays*24*time.Hour
+}
+
+var scheduleRe = regexp.MustCompile(`(\d{1,2}):(\d{2})`)
+
+// parseSchedule extracts an HH:MM clock time from a free-form schedule
+// string (e.g. "10:00", "back up at 02:30 daily"). It returns the first
+// plausible HH:MM (hour 0-23, minute 0-59) or ok=false if none.
+func parseSchedule(s string) (int, int, bool) {
+	m := scheduleRe.FindStringSubmatch(s)
+	if m == nil {
+		return 0, 0, false
+	}
+	h, _ := strconv.Atoi(m[1])
+	min, _ := strconv.Atoi(m[2])
+	if h > 23 || min > 59 {
+		return 0, 0, false
+	}
+	return h, min, true
+}
+
+// lastScheduled returns the most recent occurrence of the schedule's HH:MM
+// time at or before now (in now's location), or ok=false if the schedule
+// can't be parsed into a clock time.
+func lastScheduled(schedule string, now time.Time) (time.Time, bool) {
+	h, min, ok := parseSchedule(schedule)
+	if !ok {
+		return time.Time{}, false
+	}
+	t := time.Date(now.Year(), now.Month(), now.Day(), h, min, 0, 0, now.Location())
+	if t.After(now) {
+		t = t.AddDate(0, 0, -1)
+	}
+	return t, true
+}
+
+// IsOverdue reports whether a machine with the given schedule has a missed
+// backup window: the most recent scheduled time is at least OverdueGrace
+// past and there is no backup at or after it. A machine that never backed
+// up (0) is overdue once its window has lapsed. Unparseable schedules are
+// never overdue (the Shell can't judge them).
+func IsOverdue(schedule string, lastBackup int64, now time.Time) bool {
+	sched, ok := lastScheduled(schedule, now)
+	if !ok || now.Sub(sched) < OverdueGrace {
+		return false
+	}
+	if lastBackup == 0 {
+		return true
+	}
+	return time.Unix(lastBackup, 0).Before(sched)
+}
+
+// Overdue returns, for each machine whose scheduled backup window has
+// lapsed without a new backup, the machine ID mapped to the unix time of
+// the scheduled occurrence it missed. The Shell's fallback monitor (DESIGN
+// D7) reads this and nudges each such machine once.
+func (s *Store) Overdue(now time.Time) (map[string]int64, error) {
+	machines, err := s.Machines()
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]int64{}
+	for _, m := range machines {
+		if IsOverdue(m.Schedule, m.LastBackup, now) {
+			sched, _ := lastScheduled(m.Schedule, now)
+			out[m.ID] = sched.Unix()
+		}
+	}
+	return out, nil
 }
 
 // Machine returns the name/os of a machine.
@@ -299,6 +416,38 @@ func (s *Store) AddFile(id, machine, path string, mtime, size int64, objectIDs [
 	_, err := s.db.Exec(`INSERT OR REPLACE INTO files(id, machine, path, mtime, size, objects)
 		VALUES(?,?,?,?,?,?)`, id, machine, path, mtime, size, strings.Join(objectIDs, ","))
 	return err
+}
+
+// FileID is the stable identity of a backed-up file: machine + path.
+// Re-backing up the same path replaces the same index row (latest state).
+func FileID(machine, path string) string {
+	sum := sha256.Sum256([]byte(machine + "\x00" + path))
+	return "f-" + hex.EncodeToString(sum[:])[:24]
+}
+
+// File is an indexed backed-up file: its ordered object list.
+type File struct {
+	ID      string   `json:"id"`
+	Machine string   `json:"machine"`
+	Path    string   `json:"path"`
+	Mtime   int64    `json:"mtime"`
+	Size    int64    `json:"size"`
+	Objects []string `json:"objects"`
+}
+
+// FileRecord returns the latest indexed state of a file on a machine
+// (restore reads it, then fetches each object by id).
+func (s *Store) FileRecord(machine, path string) (File, error) {
+	var f File
+	var objs string
+	err := s.db.QueryRow(`SELECT id, machine, path, mtime, size, objects FROM files
+		WHERE machine=? AND path=?`, machine, path).Scan(
+		&f.ID, &f.Machine, &f.Path, &f.Mtime, &f.Size, &objs)
+	if err != nil {
+		return f, err
+	}
+	f.Objects = strings.Split(objs, ",")
+	return f, nil
 }
 
 // FileCount counts indexed files.
@@ -336,11 +485,12 @@ type Machine struct {
 	OS         string
 	Created    int64
 	LastBackup int64
+	Schedule   string
 }
 
 // Machines lists registered machines (oldest first).
 func (s *Store) Machines() ([]Machine, error) {
-	rows, err := s.db.Query(`SELECT id, name, os, created, last_backup FROM machines ORDER BY created`)
+	rows, err := s.db.Query(`SELECT id, name, os, created, last_backup, schedule FROM machines ORDER BY created`)
 	if err != nil {
 		return nil, err
 	}
@@ -348,7 +498,7 @@ func (s *Store) Machines() ([]Machine, error) {
 	out := []Machine{}
 	for rows.Next() {
 		var m Machine
-		if err := rows.Scan(&m.ID, &m.Name, &m.OS, &m.Created, &m.LastBackup); err != nil {
+		if err := rows.Scan(&m.ID, &m.Name, &m.OS, &m.Created, &m.LastBackup, &m.Schedule); err != nil {
 			return nil, err
 		}
 		out = append(out, m)

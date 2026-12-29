@@ -105,6 +105,36 @@ server"), and the household admin surface is the browser anyway.
    needed, no internet needed), recovery bundle self-contained (Phase 5).
    Requirement locked now; the restore endpoint proves it next.
 
+## D7 - Backup model: client-primary schedule, Shell fallback (2026-12-29, user)
+
+The backup/restore path rides the content-addressed object store (D6.1):
+a nut PUTs each changed file's bytes, keyed by sha256 (dedup on the
+Shell side, one copy per unique blob); restore GETs by id. Endpoints:
+PUT/GET /api/files/{machine}/{id} (and a manifest of a machine's files
+for listing/restore).
+
+**Scheduling is client-primary.** The nut owns its backup clock - it
+runs its own backup on a schedule (its local time) and reports its window
+to the Shell ("I am scheduled for a backup at 10am"). This keeps the
+schedule where the clock that runs it lives, and works for nuts on
+different timezones / a nut that is only on at certain hours.
+
+**The Shell is the fallback.** The Shell keeps each nut's schedule. A 30s monitor checks each scheduled
+nut; if no fresh backup has arrived by window + OverdueGrace (5 min,
+headroom for clock skew and a slow backup), the Shell broadcasts a
+nudge: a beacon frame with
+kind "backup", the nut name, and a nonce (beacon D7). The nut's
+`peanut watch` listener catches the nudge for itself and runs a backup.
+The nonce makes the nudge idempotent (a retransmit or a second missed
+tick is not a second backup). The nudge is a one-way LAN poke - it needs
+no open TCP connection to the nut, so a nut behind NAT still gets it.
+
+**Storage pool is user-set, blank by default.** The Shell's pool may be
+ANY POSIX path (D6.2): a local folder, a mapped network drive, a USB
+pool, or a VM shared folder. It is empty until the user picks one in the
+wizard; a peanut folder icon marks the pool in the UI (cosmetic). No
+implicit default pool.
+
 ## D4 - Ports/protocol (Phase 1)
 
 - 9465/tcp: HTTP(S) API + dashboard (bind 0.0.0.0).

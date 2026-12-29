@@ -237,3 +237,138 @@ func TestMascotAndWebUI(t *testing.T) {
 
 var _ = bytes.NewReader
 var _ = auth.VerifyPassword
+
+func TestObjectAndFileEndpoints(t *testing.T) {
+	pool := t.TempDir()
+	s, _, _ := newTestServer(t, pool)
+	postJSON(t, s, "/api/setup", `{"shell_name":"S","admin_user":"a","password":"longenough","pool":"`+pool+`"}`, "")
+	admin := loginToken(t, s, "a", "longenough")
+
+	code, body := postJSON(t, s, "/api/machines/enroll", `{"name":"Test Nut","os":"linux"}`, admin)
+	if code != http.StatusOK {
+		t.Fatalf("enroll: %d %s", code, body)
+	}
+	var en map[string]string
+	json.Unmarshal([]byte(body), &en)
+	nutTok := en["token"]
+	if nutTok == "" {
+		t.Fatal("no nut token")
+	}
+
+	data := []byte("hello peanut")
+	sha := store.ID(data)
+
+	// upload with the nut token
+	req := httptest.NewRequest("PUT", "/api/objects/"+sha, bytes.NewReader(data))
+	req.Header.Set("Authorization", "Bearer "+nutTok)
+	w := httptest.NewRecorder()
+	s.mux.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("PUT object: %d", w.Code)
+	}
+
+	// no token -> 401
+	w2 := httptest.NewRecorder()
+	s.mux.ServeHTTP(w2, httptest.NewRequest("PUT", "/api/objects/"+sha, bytes.NewReader(data)))
+	if w2.Code != http.StatusUnauthorized {
+		t.Fatalf("PUT without token: want 401, got %d", w2.Code)
+	}
+
+	// re-upload -> existed:true
+	req2 := httptest.NewRequest("PUT", "/api/objects/"+sha, bytes.NewReader(data))
+	req2.Header.Set("Authorization", "Bearer "+nutTok)
+	w3 := httptest.NewRecorder()
+	s.mux.ServeHTTP(w3, req2)
+	if w3.Code != http.StatusOK || !strings.Contains(w3.Body.String(), `"existed":true`) {
+		t.Fatalf("re-upload: %d %s", w3.Code, w3.Body.String())
+	}
+
+	// wrong sha (content mismatch) -> 400
+	wrong := httptest.NewRequest("PUT", "/api/objects/"+strings.Repeat("ab", 32), bytes.NewReader(data))
+	wrong.Header.Set("Authorization", "Bearer "+nutTok)
+	w4 := httptest.NewRecorder()
+	s.mux.ServeHTTP(w4, wrong)
+	if w4.Code != http.StatusBadRequest {
+		t.Fatalf("wrong sha: want 400, got %d", w4.Code)
+	}
+
+	// download back
+	req3 := httptest.NewRequest("GET", "/api/objects/"+sha, nil)
+	req3.Header.Set("Authorization", "Bearer "+nutTok)
+	w5 := httptest.NewRecorder()
+	s.mux.ServeHTTP(w5, req3)
+	if w5.Code != http.StatusOK {
+		t.Fatalf("GET object: %d", w5.Code)
+	}
+	got, _ := io.ReadAll(w5.Result().Body)
+	if string(got) != "hello peanut" {
+		t.Fatalf("GET object: got %q", got)
+	}
+
+	// register a file (nut token -> its own machine)
+	code, body = postJSON(t, s, "/api/files",
+		`{"path":"docs/hello.txt","mtime":100,"size":12,"objects":["`+sha+`"]}`, nutTok)
+	if code != http.StatusOK {
+		t.Fatalf("POST files: %d %s", code, body)
+	}
+	code, body = do(t, s, "GET", "/api/files?path=docs/hello.txt", "", nutTok)
+	if code != http.StatusOK {
+		t.Fatalf("GET files: %d %s", code, body)
+	}
+	if !strings.Contains(body, sha) || !strings.Contains(body, "docs/hello.txt") {
+		t.Fatalf("GET files missing object/path: %s", body)
+	}
+
+	// stamp a backup
+	code, body = postJSON(t, s, "/api/machines/backup", `{}`, nutTok)
+	if code != http.StatusOK {
+		t.Fatalf("stamp backup: %d %s", code, body)
+	}
+}
+
+func TestScheduleEndpoint(t *testing.T) {
+	pool := t.TempDir()
+	s, _, _ := newTestServer(t, pool)
+	postJSON(t, s, "/api/setup", `{"shell_name":"S","admin_user":"a","password":"longenough","pool":"`+pool+`"}`, "")
+	admin := loginToken(t, s, "a", "longenough")
+
+	code, body := postJSON(t, s, "/api/machines/enroll", `{"name":"Sched Nut","os":"linux"}`, admin)
+	if code != http.StatusOK {
+		t.Fatalf("enroll: %d %s", code, body)
+	}
+	var en map[string]string
+	json.Unmarshal([]byte(body), &en)
+	nutTok := en["token"]
+	if nutTok == "" {
+		t.Fatal("no nut token")
+	}
+
+	// the nut sets its own schedule
+	code, body = postJSON(t, s, "/api/machines/schedule", `{"schedule":"10:00"}`, nutTok)
+	if code != http.StatusOK {
+		t.Fatalf("schedule: %d %s", code, body)
+	}
+	if !strings.Contains(body, `"schedule":"10:00"`) {
+		t.Fatalf("schedule response: %s", body)
+	}
+
+	// the machines list now shows it
+	code, body = do(t, s, "GET", "/api/machines", "", admin)
+	if code != http.StatusOK {
+		t.Fatalf("machines: %d %s", code, body)
+	}
+	if !strings.Contains(body, `"schedule":"10:00"`) {
+		t.Fatalf("expected schedule in machines list, got %s", body)
+	}
+
+	// admin token is not a nut -> 401
+	code, body = postJSON(t, s, "/api/machines/schedule", `{"schedule":"11:00"}`, admin)
+	if code != http.StatusUnauthorized {
+		t.Fatalf("schedule with admin token: want 401, got %d %s", code, body)
+	}
+	// no token -> 401
+	code, body = postJSON(t, s, "/api/machines/schedule", `{"schedule":"11:00"}`, "")
+	if code != http.StatusUnauthorized {
+		t.Fatalf("schedule without token: want 401, got %d %s", code, body)
+	}
+}
