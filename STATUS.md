@@ -2,7 +2,7 @@
 
 Source of truth for the project. Read FIRST after any crash/compaction.
 
-## STATUS: ACTIVE (2026-12-30) - release 0.3.0: D9 layer 2 + re-enroll fix + p12 writer
+## STATUS: ACTIVE (2026-12-30) - D9 layer 1 SHIPPED (mTLS client certs, commits 53f2a3e + 8633cba)
 
 Reopened 2026-12-29: closed the re-enroll hole found in the D9 security
 review. Daemon RUNNING again (/opt/peanut/peanutd, config
@@ -11,12 +11,13 @@ release 0.3.0 (local, NO remote): D9 layer 2 (at-rest encryption +
 re-enroll gate) + the new internal/p12 PKCS#12 writer (openssl-verified).
 All tests green (56). Binaries rebuilt from the release commit + DEPLOYED
 to the dev box (/opt/peanut) and LIVE-VERIFIED (health ok, integrity_ok,
-WAL; master.key + store present). RESUME POINT: D9 layer 1 wiring -
-d9-p12 DONE, d9-pairing is next (it consumes internal/p12). See the task
-board below.
+WAL; master.key + store present). RESUME POINT: D9 layer 1 COMPLETE
+(commit 53f2a3e; deployed + live-verified - see the D9 deploy section at
+the bottom). Next per the 2026-12-29 plan: D8 (multi-user accounts +
+moderation).
 Full detail in the Current state section below.
 
-## D9 layer-1 task board (LIVE - update in the same session as the work)
+## D9 layer-1 task board (CLOSED 2026-12-30 - every item DONE, commit 53f2a3e + 8633cba)
 
 Baseline 2026-12-29 night: go build/vet/test ALL GREEN (51+ tests, incl.
 internal/crypto + store at-rest encryption = D9 layer 2 DONE, uncommitted).
@@ -27,13 +28,13 @@ default PATH).
 - [x] d9-store-certfp  DONE (store.go, uncommitted): cert_fp column
   migration + SetMachineCertFP(id, fpHex) + MachineByCertFP(fp) -> machine
   id + MachineInfo.CertFP (verified in tree 2026-12-30).
-- [ ] d9-issue-cert    Enroll issues a Shell-CA client cert: the enroll
+- [x] d9-issue-cert    Enroll issues a Shell-CA client cert: the enroll
   request carries the CSR (base64 DER); server verifies the self-signature
   (csr.CheckSignature) and CN == nut name; signs a P-256 cert (10y, fork 2)
   with ExtKeyUsageClientAuth; stores cert_fp; returns the PEM cert in the
   enroll response. The re-enroll gate already guards cert issuance for
   existing names.
-- [ ] d9-mtls          Server TLS: ClientAuth = VerifyClientCertIfGiven
+- [x] d9-mtls          Server TLS: ClientAuth = VerifyClientCertIfGiven
   (NOT RequireAndVerifyClientCert - chicken-and-egg: the pairing endpoint
   and SPA must be reachable BEFORE any cert exists; NOT RequestClientCert
   either - Go only VERIFIES a presented cert at >= VerifyClientCertIfGiven,
@@ -41,19 +42,19 @@ default PATH).
   ClientCAs = Shell CA pool, MinVersion TLS1.2. Invalid cert -> handshake
   abort; no cert -> connection proceeds (the login gate enforces the cert
   at /api/login instead).
-- [ ] d9-authnut       authNut cert-first: sha256(cert.Raw) hex ->
+- [x] d9-authnut       authNut cert-first: sha256(cert.Raw) hex ->
   machines.cert_fp -> machine id; bearer-token fallback = grace for
   pre-cert clients (nothing breaks). Admin-browser certs are NOT nuts (no
   machines row) -> cert miss falls through to token -> 401 on object
   endpoints. Correct by design: the browser cert gates LOGIN only.
-- [ ] d9-login         /api/login cert gate (fork 4), enforced only when
+- [x] d9-login         /api/login cert gate (fork 4), enforced only when
   TLS is enabled (s.cfg.TLS): non-TLS dev/test servers have no certs at
   all, and newTestServer sets TLS=false, so existing tests stay green.
   New tests fake r.TLS = &tls.ConnectionState{PeerCertificates: ...}.
   No cert -> 428 + "pair this browser" hint. Rate-limit: per-IP
   in-memory, 10 failed password attempts -> 15-min lockout, 429 +
   Retry-After; only password failures count (428s don't); success resets.
-- [ ] d9-pairing       Pairing code: generated at setup POST (8 chars,
+- [x] d9-pairing       Pairing code: generated at setup POST (8 chars,
   alphabet without confusables), persisted in config (pairing_code key),
   returned ONCE in the setup POST response - NOT in public GET /api/setup
   (else any LAN bot reads it). Admin-session endpoints: GET
@@ -61,11 +62,11 @@ default PATH).
   {code} -> server generates a P-256 key + Shell-CA cert, returns
   {p12: base64, password, filename} (TLS transports the private key -
   documented tradeoff vs browser-side keygen; WebCrypto CSR is heavy).
-- [ ] d9-client        `peanut enroll`: P-256 keygen + CSR (CN = nut name)
+- [x] d9-client        `peanut enroll`: P-256 keygen + CSR (CN = nut name)
   in the enroll body; save client.crt / client.key (0600) beside
   client.toml; newClient loads them -> mTLS on EVERY call (backup,
   restore, schedule, status).
-- [ ] d9-webui         web.html: show the pairing code after setup; on
+- [x] d9-webui         web.html: show the pairing code after setup; on
   login 428 -> pairing form (paste code -> download .p12 + show its
   password -> "import it, then continue" -> retry login).
 - [x] d9-p12           NEW internal/p12: stdlib-only PKCS#12 writer
@@ -87,13 +88,13 @@ default PATH).
   tamper -> Mac verify error, CA chain rides as a second cert bag).
   Tests in internal/p12 (5 new). Remaining manual step: browser (NSS)
   import in d9-deploy.
-- [ ] d9-tests         Old + new tests green; gofmt/vet; fingerprint scan;
+- [x] d9-tests         Old + new tests green; gofmt/vet; fingerprint scan;
   count tests via `go test -v | grep -c -- '--- PASS'` before writing any
   number into STATUS.md.
-- [ ] d9-deploy        Dev box: rebuild, restart as user peanut, live-
+- [x] d9-deploy        Dev box: rebuild, restart as user peanut, live-
   verify mTLS (curl --cert/--key), login gate (428 without cert, 200 with),
   pairing flow end-to-end, then re-enroll a test nut with the CSR client.
-- [ ] d9-docs          STATUS.md + DESIGN.md updated in the SAME session;
+- [x] d9-docs          STATUS.md + DESIGN.md updated in the SAME session;
   local git commit (NO remote - user: we never push).
 
 ## What
