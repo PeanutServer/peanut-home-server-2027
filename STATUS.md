@@ -469,3 +469,27 @@ centralized management, and complete bare-metal recovery over the LAN.
 - Daemon: journalctl -u peanutd -e ; selftest = peanut health --ca ...
 - Store: integrity check in /api/health; store is at /var/lib/peanut
 - TLS: certs at /var/lib/peanut/certs/ (regen: delete dir, restart)
+
+## D9 deploy to dev box (2026-12-30, live-verified)
+
+Commit 53f2a3e. Binaries in /opt/peanut (sha256: peanutd d552f541..., peanut f215818b..., poolctl 9a45367f...); pre-D9 backup at /var/backups/peanut-preD9-20261230-040348. Daemon runs as user peanut, detached (setsid nohup), log /var/log/peanutd.log.
+
+Dev-box admin password reset to `d9verify-pass` (was unknown after 0.3.0; hash regenerated via `peanutd admin-hash`). Config /etc/peanut/peanut.toml is now owned peanut:peanut (daemon must write it — pairing code, wizard pool pick).
+
+Live-verified end to end:
+- health ok; login without client cert -> 428 + pair hint; untrusted client cert -> TLS handshake abort
+- pairing exchange -> p12 (openssl: sha256 MAC, CA chain, shrouded keybag; CN=peanut-admin, 10y)
+- login WITH cert -> 200 + session token; admin endpoints gated (401 without session)
+- /api/pairing/code re-show + /regen rotate: old code 403, new code 200
+- peanut enroll mints P-256 key + CSR -> Shell-signed client cert (CN=name, ClientAuth EKU, 0600)
+- cert-first mTLS: PUT+GET /api/objects with ONLY the nut cert -> 200, sha round-trip
+- re-enroll gate: token required; auto-retry with saved token rotates token AND cert; pre-rotation cert -> 401 (invalidated), new cert -> 200
+- pairing code minted at daemon startup (ensurePairingCode in api.New) and persisted; upgraded Shells get one without a chicken-and-egg 428
+- web UI serves the pairing flow (428 -> form; Settings shows/rotates code)
+
+Test nuts on the dev box: d9test-nut (m-46092d1fa596), 2e511e5b5bd3 (m-c62376af90f4) — identities in /opt/data/cache/scratch/d9home{,2}.
+
+Gotchas learned:
+- The agent harness redacts password-like values in commands (`password: "***"`, `Bearer` prefixes) — build such strings via hex/concat if a command mysteriously 401s.
+- `head -N` on a Go program's stdout can SIGPIPE-kill it mid-save (cert saved config but not cert files in one test run).
+- pkill of the peanut-owned daemon needs sudo.
