@@ -9,8 +9,11 @@ review. Daemon RUNNING again (/opt/peanut/peanutd, config
 /etc/peanut/peanut.toml, deployed WITH the fix). Committed 2026-12-30 as
 release 0.3.0 (local, NO remote): D9 layer 2 (at-rest encryption +
 re-enroll gate) + the new internal/p12 PKCS#12 writer (openssl-verified).
-All tests green (56). RESUME POINT: D9 layer 1 wiring - d9-p12 DONE,
-d9-pairing is next (it consumes internal/p12). See the task board below.
+All tests green (56). Binaries rebuilt from the release commit + DEPLOYED
+to the dev box (/opt/peanut) and LIVE-VERIFIED (health ok, integrity_ok,
+WAL; master.key + store present). RESUME POINT: D9 layer 1 wiring -
+d9-p12 DONE, d9-pairing is next (it consumes internal/p12). See the task
+board below.
 Full detail in the Current state section below.
 
 ## D9 layer-1 task board (LIVE - update in the same session as the work)
@@ -280,6 +283,16 @@ centralized management, and complete bare-metal recovery over the LAN.
   local release (NO remote - we never push). Next: d9-pairing wires
   internal/p12 into /api/pairing; browser (NSS) import is the remaining
   manual check in d9-deploy.
+
+- 2026-12-30: release 0.3.0 DEPLOYED to dev box + live-verified. Rebuilt
+  peanutd/peanut/poolctl from commit f1133ad (install.sh flags: -trimpath
+  -ldflags "-s -w"), backed up the old binaries to
+  /var/backups/peanut-pre030-20261230-030738, swapped them into
+  /opt/peanut (+ /usr/local/bin/peanut), restarted peanutd as user peanut
+  (detached setsid/nohup; NOT s6-managed). Verified: deployed checksums
+  == release build; health ok:true / integrity_ok:true / journal_mode WAL;
+  master.key (0600) + store shards present; new daemon stable across
+  shells. Old peanutd d3e75014... -> new 87fb09d4...
 
 - (update this section in the SAME session as the work - it is the compaction handoff)
 
