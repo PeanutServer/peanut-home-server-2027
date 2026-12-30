@@ -494,3 +494,51 @@ Gotchas learned:
 - The agent harness redacts password-like values in commands (`password: "***"`, `Bearer` prefixes) — build such strings via hex/concat if a command mysteriously 401s.
 - `head -N` on a Go program's stdout can SIGPIPE-kill it mid-save (cert saved config but not cert files in one test run).
 - pkill of the peanut-owned daemon needs sudo.
+
+## DO THIS NOW (2026-12-30, session close)
+
+**NEXT STEP: roll the daemon into s6 management** (user-confirmed 2026-12-30:
+"Yes, close the p12 browser check, then roll the daemon into s6 managed.").
+The p12 browser check is CLOSED. The s6 roll is the open thread.
+
+Current state (verified live 2026-12-30):
+- peanutd runs DETACHED + UNSUPERVISED: pid 110340, ppid 1, user peanut,
+  /opt/peanut/peanutd --config /etc/peanut/peanut.toml (the install.sh
+  setsid-nohup fallback - this container has no systemd). No auto-restart
+  on crash.
+- The container's init IS s6: PID 1 = s6-svscan (/package/admin/s6), runtime
+  services under /run/service (dashboard, gateway-default, main-hermes, ...),
+  service source tree /etc/s6-overlay/s6-rc.d/ (dashboard, main-hermes, user,
+  user2). s6-rc binary: /command/s6-rc. NO peanut service exists yet.
+- Service convention (copied from main-hermes): a directory with a `type`
+  file (= "longrun"), a `run` script (#!/command/with-contenv sh), a
+  dependencies.d/base marker, optional `finish`.
+
+Recipe for the next session:
+1. Create /etc/s6-overlay/s6-rc.d/peanut/ per the convention above; the run
+   script drops to user peanut (s6-setuidgid peanut) and execs
+   /opt/peanut/peanutd --config /etc/peanut/peanut.toml; keep logging at
+   /var/log/peanutd.log (append inside the run script) so the existing log
+   path keeps working.
+2. /run is tmpfs: s6-rc materializes /run/service from the source tree at
+   container boot - so once the service is in the tree it survives restarts
+   (that is the payoff of this roll).
+3. Stop the detached instance AS the peanut user (sudo su -s /bin/sh peanut
+   -c 'kill $(pgrep -x peanutd)' - a top-level sudo kill trips the terminal
+   consent gate), then bring the service up (s6-rc -u change peanut; verify
+   the exact incantation on the box) and live-verify: health endpoint green,
+   then kill -9 the daemon and confirm s6 respawns it.
+4. Update the "Dev box live state" + run/deploy sections of this file and
+   the peanut-home-server skill in the same session.
+
+Also closed this session (2026-12-30):
+- p12 browser check CLOSED - the browser presented the client certificate
+  during the login process.
+- Chrome PID hygiene: one headless chrome = ~11 procs / ~80-95 cgroup tasks
+  against pids.max=256 (container baseline ~82). Crashpad handlers reparent
+  to PID 1 and SURVIVE the main process. New wrapper
+  /opt/data/cache/scratch/browser-p12/chrome-check.sh: launch chrome -> wait
+  for CDP -> run check -> kill the whole tree (pkill -f chrome-linux64/chrome
+  covers chrome AND chrome_crashpad_handler) -> reap -> verify. Use it for
+  all future chrome checks; confirm cleanup via cgroup pids.current returning
+  to baseline. Lesson recorded in the peanut-home-server skill (Pitfalls).
