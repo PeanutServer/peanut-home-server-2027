@@ -3,11 +3,17 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"flag"
 	"fmt"
 	"io"
@@ -107,17 +113,54 @@ func main() {
 // to prove ownership (D9 re-enroll gate). A machine that still has its
 // client.toml retries automatically with the saved token; otherwise the
 // user is prompted for it.
+//
+// D9: enroll also mints this machine's mTLS identity — a P-256 key and
+// a CSR the Shell signs into a client cert. The key stays here (0600);
+// every later call presents the cert. A keygen failure is not fatal:
+// the Shell still enrolls the nut token-only (the bearer-token grace
+// path), and the nut keeps working.
 func doEnroll(serverURL, caFile string, insecure bool, name string) {
 	client := newClient(serverURL, caFile, insecure)
 	tok := ""
 	if cfg := loadClientConfig(); cfg.Token != "" && cfg.Server == serverURL {
 		tok = cfg.Token
 	}
-	enrollAttempt(client, serverURL, caFile, name, tok)
+	csrB64, keyPEM, err := makeNutIdentity(name)
+	if err != nil {
+		fmt.Printf("  (note: enrolling without a client cert: %v)\n", err)
+	}
+	enrollAttempt(client, serverURL, caFile, name, tok, csrB64, keyPEM)
 }
 
-func enrollAttempt(client *http.Client, serverURL, caFile, name, token string) {
-	body, _ := json.Marshal(map[string]string{"name": name, "os": osName(), "token": token})
+// makeNutIdentity generates the nut's mTLS identity: a fresh P-256 key
+// and a self-signed CSR with CN = the nut name (the Shell checks that
+// CN == the machine name before signing). Returns the CSR as base64
+// DER (the enroll body's "csr" field) and the key as SEC1 PEM.
+func makeNutIdentity(name string) (csrB64 string, keyPEM []byte, err error) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return "", nil, fmt.Errorf("generate key: %w", err)
+	}
+	csrDER, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
+		Subject: pkix.Name{CommonName: name},
+	}, key)
+	if err != nil {
+		return "", nil, fmt.Errorf("create csr: %w", err)
+	}
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		return "", nil, fmt.Errorf("marshal key: %w", err)
+	}
+	return base64.StdEncoding.EncodeToString(csrDER),
+		pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}), nil
+}
+
+func enrollAttempt(client *http.Client, serverURL, caFile, name, token, csrB64 string, keyPEM []byte) {
+	payload := map[string]string{"name": name, "os": osName(), "token": token}
+	if csrB64 != "" {
+		payload["csr"] = csrB64
+	}
+	body, _ := json.Marshal(payload)
 	resp, err := client.Post(serverURL+"/api/machines/enroll", "application/json", strings.NewReader(string(body)))
 	if err != nil {
 		fatal(err)
@@ -134,7 +177,7 @@ func enrollAttempt(client *http.Client, serverURL, caFile, name, token string) {
 		if t == "" {
 			fatal(fmt.Errorf("re-enroll cancelled"))
 		}
-		enrollAttempt(client, serverURL, caFile, name, t)
+		enrollAttempt(client, serverURL, caFile, name, t, csrB64, keyPEM)
 		return
 	}
 	if resp.StatusCode != 200 {
@@ -144,6 +187,7 @@ func enrollAttempt(client *http.Client, serverURL, caFile, name, token string) {
 		ID    string `json:"id"`
 		Name  string `json:"name"`
 		Token string `json:"token"`
+		Cert  string `json:"cert"`
 	}
 	if err := json.Unmarshal(b, &r); err != nil {
 		fatal(err)
@@ -156,6 +200,30 @@ func enrollAttempt(client *http.Client, serverURL, caFile, name, token string) {
 	} else {
 		fmt.Printf("  saved: %s\n", cfgPath)
 	}
+	// D9: the Shell signed our CSR — keep the cert + key together so
+	// every later call speaks mTLS. An empty cert means the Shell is
+	// pre-D9 (or we enrolled token-only): the token grace path covers
+	// it and nothing breaks.
+	if r.Cert != "" && len(keyPEM) > 0 {
+		if err := saveClientCert(r.Cert, keyPEM); err != nil {
+			fmt.Printf("  (client cert not saved: %v)\n", err)
+		} else {
+			fmt.Println("  mTLS identity saved (client.crt + client.key) — every call now presents it")
+		}
+	}
+}
+
+// saveClientCert writes the Shell-signed client cert and its key beside
+// client.toml (both 0600; the key is this machine's identity).
+func saveClientCert(certPEM string, keyPEM []byte) error {
+	dir, err := clientConfigDir()
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "client.crt"), []byte(certPEM), 0o600); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, "client.key"), keyPEM, 0o600)
 }
 
 // discoverShell scans the local network for Shells, lets the admin pick
@@ -476,7 +544,30 @@ func newClient(server, ca string, insecure bool) *http.Client {
 	} else if insecure {
 		tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
 	}
+	attachClientCert(tr)
 	return &http.Client{Transport: tr, Timeout: 30 * time.Second}
+}
+
+// attachClientCert wires this nut's client cert (client.crt +
+// client.key, saved at enroll; D9) into the transport so EVERY call
+// presents it — backup, restore, schedule, status, all of it. Missing
+// files = a pre-D9 enrolment: the bearer-token grace path covers it and
+// nothing changes.
+func attachClientCert(tr *http.Transport) {
+	dir, err := clientConfigDir()
+	if err != nil {
+		return
+	}
+	cert, err := tls.LoadX509KeyPair(
+		filepath.Join(dir, "client.crt"),
+		filepath.Join(dir, "client.key"))
+	if err != nil {
+		return
+	}
+	if tr.TLSClientConfig == nil {
+		tr.TLSClientConfig = &tls.Config{}
+	}
+	tr.TLSClientConfig.Certificates = append(tr.TLSClientConfig.Certificates, cert)
 }
 
 // reorderFlags moves flag tokens (and their values) ahead of positional

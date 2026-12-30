@@ -142,6 +142,16 @@
       <div class="msg" id="w-msg"></div>
       <button onclick="finishSetup()">Start my Shell</button>
     </div>
+
+    <!-- D9: the pairing code, handed out once right after setup -->
+    <div id="setup-done" class="card center hidden">
+      <img class="big" src="/api/mascot" alt="Peanut mascot">
+      <h2 style="margin-top:4px">Your Shell is ready</h2>
+      <div style="color:var(--dim);font-size:14px">One more step keeps sign-in painless — pair this browser:</div>
+      <div id="setup-code" style="font:700 30px/1.2 ui-monospace,monospace;letter-spacing:6px"></div>
+      <div style="color:var(--dim);font-size:13px;max-width:440px">When the sign-in screen asks for a pairing code, enter it above. The Shell then issues this browser a client certificate — after that you sign in without a password. You can re-show or rotate the code any time in Settings.</div>
+      <button onclick="boot()">Continue</button>
+    </div>
   </div>
 
   <!-- ============ LOGIN ============ -->
@@ -156,6 +166,15 @@
         <input type="password" id="l-pass" autocomplete="current-password" onkeydown="if(event.key==='Enter')doLogin()">
         <div class="msg" id="l-msg"></div>
         <button style="width:100%" onclick="doLogin()">Sign in</button>
+
+        <!-- D9: shown when the Shell answers a password login with 428 —
+             this browser must pair and hold a client certificate first -->
+        <div id="l-pair" class="hidden" style="width:100%;border-top:1px solid var(--line);margin-top:16px;padding-top:4px">
+          <label>Pairing code (from the Shell's screen)</label>
+          <input type="text" id="p-code" maxlength="16" autocomplete="off" placeholder="e.g. K7QM2F" onkeydown="if(event.key==='Enter')doPair()">
+          <div class="msg" id="p-msg"></div>
+          <button style="width:100%" onclick="doPair()">Get my browser certificate</button>
+        </div>
       </div>
     </div>
   </div>
@@ -193,6 +212,12 @@
           <label style="display:inline;margin:0"><input type="checkbox" id="s-beacon"> broadcast presence (UDP 9466)</label>
         </span>
         <span class="k">Beacon port</span><input type="number" id="s-bport" min="1" max="65535" style="max-width:120px">
+        <span class="k">Browser pairing</span><span>
+          <span id="s-paircode" style="font-family:ui-monospace,monospace">–</span>
+          <button class="ghost" style="margin:0 0 0 10px;padding:3px 10px;font-size:13px" onclick="showPairCode()">Show</button>
+          <button class="ghost" style="margin:0 0 0 6px;padding:3px 10px;font-size:13px" onclick="regenPairCode()">New code</button>
+          <span id="s-pairmsg" style="display:block;color:var(--dim);font-size:12px;margin-top:4px"></span>
+        </span>
       </div>
       <div class="msg" id="s-msg"></div>
       <button onclick="saveSettings()">Save settings</button>
@@ -276,8 +301,18 @@ async function finishSetup(){
     password:$("w-pass").value,pool:currentPoolPath()};
   const msg=$("w-msg");
   const r=await api("/api/setup",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
-  if(r.body.ok){msg.textContent="Shell is ready — sign in to manage it.";msg.className="msg ok";
-    setTimeout(()=>boot(),900);
+  if(r.body.ok){
+    if(r.body.pairing_code){
+      // D9: hand the admin the pairing code once — the sign-in screen
+      // asks for it the first time this browser tries to log in.
+      $("setup-code").textContent=r.body.pairing_code;
+      const done=$("setup-done");
+      $("wizard").querySelectorAll(":scope > .card").forEach(c=>{if(c!==done)c.classList.add("hidden")});
+      done.classList.remove("hidden");
+    }else{
+      msg.textContent="Shell is ready — sign in to manage it.";msg.className="msg ok";
+      setTimeout(()=>boot(),900);
+    }
   }else{msg.textContent=r.body.error||"setup failed";msg.className="msg err";}
 }
 
@@ -285,9 +320,48 @@ async function doLogin(){
   const r=await api("/api/login",{method:"POST",headers:{"Content-Type":"application/json"},
     body:JSON.stringify({user:$("l-user").value,password:$("l-pass").value})});
   if(r.body.token){token=r.body.token;localStorage.setItem("peanut-token",token);enterApp();}
+  else if(r.code===428){
+    // D9 cert gate: this Shell wants a paired browser, not a password.
+    $("l-msg").textContent=r.body.hint||r.body.error||"pair this browser first";
+    $("l-msg").className="msg err";
+    $("l-pair").classList.remove("hidden");
+  }
   else{$("l-msg").textContent=r.body.error||"login failed";$("l-msg").className="msg err";}
 }
+
+// D9 pairing: trade the Shell's pairing code for this browser's client
+// certificate (a p12 the browser imports). After that the certificate
+// alone proves who you are — no password needed to sign in.
+async function doPair(){
+  const r=await api("/api/pairing",{method:"POST",headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({code:$("p-code").value.trim()})});
+  const msg=$("p-msg");
+  if(r.code!==200){msg.textContent=r.body.error||"pairing failed — check the code";msg.className="msg err";return}
+  const name=r.body.filename||"peanut-admin.p12";
+  const bin=atob(r.body.p12),bytes=new Uint8Array(bin.length);
+  for(let i=0;i<bin.length;i++)bytes[i]=bin.charCodeAt(i);
+  const url=URL.createObjectURL(new Blob([bytes],{type:"application/x-pkcs12"}));
+  const a=document.createElement("a");a.href=url;a.download=name;
+  document.body.appendChild(a);a.click();a.remove();
+  setTimeout(()=>URL.revokeObjectURL(url),30000);
+  msg.innerHTML="Certificate downloaded (<b>"+esc(name)+"</b>). Import it into your browser — double-clicking the file does it on most systems — and use this password when asked:<br><b style='font-family:ui-monospace,monospace'>"+esc(r.body.password)+"</b><br>Then press Sign in.";
+  msg.className="msg ok";
+}
 function logout(){token="";localStorage.removeItem("peanut-token");boot();}
+
+// D9: re-show / rotate the browser-pairing code (admin session).
+async function showPairCode(){
+  const r=await api("/api/pairing/code");
+  if(r.body.code){$("s-paircode").textContent=r.body.code;$("s-pairmsg").textContent="";}
+  else $("s-pairmsg").textContent=r.body.error||"not available";
+}
+async function regenPairCode(){
+  const r=await api("/api/pairing/regen",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});
+  if(r.body.code){
+    $("s-paircode").textContent=r.body.code;
+    $("s-pairmsg").textContent="new code — browsers already paired keep working; this one is for NEW pairings only";
+  }else $("s-pairmsg").textContent=r.body.error||"not available";
+}
 
 async function saveSettings(){
   const body={high_water_mark:parseFloat($("s-hwm").value),beacon:$("s-beacon").checked,

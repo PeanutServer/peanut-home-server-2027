@@ -195,6 +195,9 @@ EOF
 else
   log "kept existing $CONF_DIR/peanut.toml (edit shell_name/admin_* there if needed)"
 fi
+# the daemon (user peanut) persists its own config (setup-wizard pool
+# pick, browser pairing code) - it must be able to write the file
+chown $USER:$USER "$CONF_DIR/peanut.toml"
 
 # ---------------------------------------------------------------
 # storage pool: data_dir is the pool location; the dashboard's folder

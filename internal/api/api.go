@@ -7,10 +7,10 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
-	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	_ "embed"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
@@ -49,6 +49,17 @@ type Server struct {
 	// restart — the dashboard re-logs in, which is fine on a LAN).
 	mu       sync.Mutex
 	sessions map[string]time.Time
+
+	// caMu guards the lazily loaded Shell CA signer (D9): enroll CSRs
+	// and browser pairing sign client certs through it.
+	caMu sync.Mutex
+	ca   *casigner
+
+	// loginMu guards the per-ip password-failure record (D9 login
+	// rate limiting).
+	loginMu    sync.Mutex
+	loginFails map[string]int
+	loginLock  map[string]time.Time
 }
 
 // mascotPNG is the Peanut mascot thumbnail (256x256). Embedded so the
@@ -66,8 +77,13 @@ var webHTML []byte
 
 func New(st *store.Store, cfg *config.Config, configPath, helperPath string) *Server {
 	s := &Server{store: st, cfg: cfg, configPath: configPath, helperPath: helperPath,
-		start: time.Now(), mux: http.NewServeMux(), sessions: map[string]time.Time{}}
+		start: time.Now(), mux: http.NewServeMux(), sessions: map[string]time.Time{},
+		loginFails: map[string]int{}, loginLock: map[string]time.Time{}}
 	s.routes()
+	// D9 upgrade path: mint the browser pairing code at startup so an
+	// already-configured Shell (whose setup predates pairing) has one
+	// to show instead of a chicken-and-egg 428. Fresh setups reuse it.
+	s.ensurePairingCode()
 	return s
 }
 
@@ -134,12 +150,24 @@ func (s *Server) isAdmin(r *http.Request) bool {
 	return true
 }
 
-// authNut authenticates a backup request: an admin session, or a nut's
-// bearer token (issued at enroll). Returns the nut's machine id ("" for
-// admin) and whether the request is admin.
+// authNut authenticates a backup request: an admin session, a nut's
+// client certificate (D9 cert-first), or a nut's bearer token (issued
+// at enroll; the grace path for pre-cert clients that have not
+// re-enrolled yet). Returns the nut's machine id ("" for admin) and
+// whether the request is admin.
 func (s *Server) authNut(r *http.Request) (machineID string, admin bool, ok bool) {
 	if s.isAdmin(r) {
 		return "", true, true
+	}
+	// D9 cert-first: a client cert verified by the TLS layer resolves
+	// the nut by fingerprint. A miss falls through to the bearer token:
+	// admin-browser certs have no machines row, and pre-cert clients
+	// still carry tokens — nothing breaks either way.
+	if r.TLS != nil && len(r.TLS.PeerCertificates) > 0 {
+		fp := certFingerprint(r.TLS.PeerCertificates[0].Raw)
+		if id, err := s.store.MachineByCertFP(fp); err == nil && id != "" {
+			return id, false, true
+		}
 	}
 	tok := r.Header.Get("Authorization")
 	tok = strings.TrimPrefix(tok, "Bearer ")
@@ -216,12 +244,18 @@ func (s *Server) routes() {
 			s.cfg.AdminUser = req.AdminUser
 			s.cfg.AdminHash = hash
 			s.cfg.Pool = req.Pool
+			// D9: the setup wizard hands the browser its pairing code —
+			// the one time it is shown outside Settings. Re-running setup
+			// keeps the existing code (idempotent).
+			if s.cfg.PairingCode == "" {
+				s.cfg.PairingCode = randomCode(pairingAlphabet, pairingCodeLen)
+			}
 			if s.configPath != "" {
 				if err := config.Save(s.configPath, s.cfg); err != nil {
 					log.Printf("setup: config saved, but %v", err)
 				}
 			}
-			writeJSON(w, http.StatusOK, map[string]string{"ok": "done"})
+			writeJSON(w, http.StatusOK, map[string]string{"ok": "done", "pairing_code": s.cfg.PairingCode})
 		default:
 			http.Error(w, "method", http.StatusMethodNotAllowed)
 		}
@@ -388,6 +422,7 @@ func (s *Server) routes() {
 			OS       string `json:"os"`
 			Schedule string `json:"schedule"`
 			Token    string `json:"token"`
+			CSR      string `json:"csr"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Name == "" {
 			http.Error(w, "name required", http.StatusBadRequest)
@@ -416,6 +451,31 @@ func (s *Server) routes() {
 			return
 		}
 
+		// D9: a CSR earns this nut a client-auth cert (mTLS identity).
+		// The re-enroll gate above already guards issuance for existing
+		// names. An empty CSR is fine: pre-D9 clients enroll
+		// token-only and keep using the bearer-token grace path.
+		certPEM, certFP := "", ""
+		if strings.TrimSpace(req.CSR) != "" {
+			csrDER, derr := base64.StdEncoding.DecodeString(strings.TrimSpace(req.CSR))
+			if derr != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "csr is not base64"})
+				return
+			}
+			ca, cerr := s.signer()
+			if cerr != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "shell ca: " + cerr.Error()})
+				return
+			}
+			der, fp, cerr := ca.issueClientCSR(req.Name, csrDER)
+			if cerr != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "csr: " + cerr.Error()})
+				return
+			}
+			certPEM = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+			certFP = fp
+		}
+
 		tok := make([]byte, 16)
 		if _, err := rand.Read(tok); err != nil {
 			http.Error(w, err.Error(), 500)
@@ -439,13 +499,19 @@ func (s *Server) routes() {
 			http.Error(w, err.Error(), 500)
 			return
 		}
+		if certFP != "" {
+			if err := s.store.SetMachineCertFP(id, certFP); err != nil {
+				http.Error(w, err.Error(), 500)
+				return
+			}
+		}
 		if req.Schedule != "" {
 			if err := s.store.SetSchedule(id, req.Schedule); err != nil {
 				http.Error(w, err.Error(), 500)
 				return
 			}
 		}
-		writeJSON(w, http.StatusOK, map[string]string{"id": id, "name": req.Name, "token": tokHex})
+		writeJSON(w, http.StatusOK, map[string]string{"id": id, "name": req.Name, "token": tokHex, "cert": certPEM})
 	})
 
 	// ---- Backup / restore: object + file endpoints (nut or admin) ----
@@ -736,6 +802,26 @@ func (s *Server) routes() {
 			})
 			return
 		}
+		// D9 cert gate: a login without a client cert is refused — the
+		// browser must pair first (POST /api/pairing). Enforced only
+		// when this Shell serves TLS: non-TLS dev/test servers have no
+		// certs at all.
+		if s.tlsEnabled() && (r.TLS == nil || len(r.TLS.PeerCertificates) == 0) {
+			writeJSON(w, http.StatusPreconditionRequired, map[string]string{
+				"error": "this browser is not paired - pair it first",
+				"hint":  "enter the Shell's pairing code to download this browser's client certificate, import it, then sign in again",
+			})
+			return
+		}
+		ip := clientIP(r)
+		if until, locked := s.loginLocked(ip); locked {
+			secs := int(time.Until(until).Seconds()) + 1
+			w.Header().Set("Retry-After", strconv.Itoa(secs))
+			writeJSON(w, http.StatusTooManyRequests, map[string]string{
+				"error": fmt.Sprintf("too many failed logins - try again in %d minutes", (secs+59)/60),
+			})
+			return
+		}
 		var req struct {
 			User     string `json:"user"`
 			Password string `json:"password"`
@@ -747,9 +833,11 @@ func (s *Server) routes() {
 		userOK := subtle.ConstantTimeCompare([]byte(req.User), []byte(s.cfg.AdminUser)) == 1
 		passOK := auth.VerifyPassword(s.cfg.AdminHash, req.Password)
 		if !userOK || !passOK {
+			s.loginFailed(ip)
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "wrong login or password"})
 			return
 		}
+		s.loginOK(ip)
 		tok := make([]byte, 16)
 		if _, err := rand.Read(tok); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
@@ -767,6 +855,13 @@ func (s *Server) routes() {
 		s.mu.Unlock()
 		writeJSON(w, http.StatusOK, map[string]string{"token": token, "user": s.cfg.AdminUser})
 	})
+
+	// D9 pairing: a browser exchanges the pairing code for a client
+	// cert (p12). /code re-shows it and /regen rotates it (admin
+	// sessions only); POST /api/pairing itself is gated by the code.
+	s.mux.HandleFunc("/api/pairing", s.handlePairing)
+	s.mux.HandleFunc("/api/pairing/code", s.handlePairingCode)
+	s.mux.HandleFunc("/api/pairing/regen", s.handlePairingRegen)
 
 	s.mux.HandleFunc("/api/ca", func(w http.ResponseWriter, r *http.Request) {
 		// The self-signed CA is public: clients pin it at enroll
@@ -948,7 +1043,7 @@ func EnsureCerts(cfg *config.Config) (certFile, keyFile string, err error) {
 func (s *Server) Serve() error {
 	addr := s.cfg.Listen
 	if s.cfg.TLS != nil && *s.cfg.TLS {
-		certFile, keyFile, err := EnsureCerts(s.cfg)
+		certFile, keyFile, tlsCfg, err := s.tlsConfig()
 		if err != nil {
 			return err
 		}
@@ -956,9 +1051,7 @@ func (s *Server) Serve() error {
 			Addr:              addr,
 			Handler:           s.mux,
 			ReadHeaderTimeout: 10 * time.Second,
-			TLSConfig: &tls.Config{
-				MinVersion: tls.VersionTLS12,
-			},
+			TLSConfig:         tlsCfg,
 		}
 		log.Printf("peanutd listening on https://%s", displayAddr(addr))
 		return srv.ListenAndServeTLS(certFile, keyFile)

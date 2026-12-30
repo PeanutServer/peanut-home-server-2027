@@ -29,6 +29,10 @@ type Config struct {
 	// creates it).
 	AdminUser string `toml:"admin_user"`
 	AdminHash string `toml:"admin_hash"`
+	// PairingCode is the D9 admin pairing code: a browser exchanges it
+	// for a client cert (POST /api/pairing). Minted by the setup wizard;
+	// re-shown or rotated from Settings.
+	PairingCode string `toml:"pairing_code"`
 	// Pool is where backup data lives. Empty = BLANK: a fresh install has
 	// no pool yet and the web wizard picks one (a local folder or a
 	// mapped network drive). Pre-wizard configs (the pool used to be
