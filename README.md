@@ -20,9 +20,13 @@ recovery over the LAN. A modern recreation of Windows Home Server 2011.
 
 - `peanutd` - the server daemon (Go, single static binary): content-addressed
   object store, SQLite index, HTTPS API on port 9465.
-- `peanut` - the client CLI: `status`, `health`, `machines`, `enroll`.
-  `enroll` with no arguments scans the LAN for a running Shell, downloads
-  and pins its CA, and asks for a name - the whole client-side setup.
+- `peanut` - the client CLI: `status`, `health`, `machines`, `enroll`,
+  `backup`, `restore`, `schedule`, `watch`. `enroll` with no arguments
+  scans the LAN for a running Shell, downloads and pins its CA, and asks
+  for a name - the whole client-side setup.
+- `poolctl` - privileged helper: the daemon invokes it via a sudoers
+  entry (NOPASSWD) for the root-only pool operations (mount a disk or
+  an SMB share). The daemon itself never runs as root.
 - `install.sh` - idempotent installer for any stock Ubuntu 22.04+ server.
   It walks through a short questionnaire: what to call this Shell (the
   server that holds all backups and where administration happens), the
@@ -79,15 +83,34 @@ The CA certificate lives at `/var/lib/peanut/certs/ca.crt` on the Shell
 (self-signed, generated at install time - no public CA needed). Pass `--ca`
 to pin it, or `--insecure` for quick local testing.
 
+## Security (D9 - in progress)
+
+- **At rest** (built, in tree): every object is stored as AES-256-GCM
+  ciphertext under a 0600 master key that lives in the data dir, not on
+  the pool - a stolen pool drive yields ciphertext only. The object id
+  stays SHA-256(plaintext), so global dedup is untouched, and objects
+  written before encryption were enabled read back unchanged.
+- **In identity** (next layer, DESIGN.md D9): each nut gets a
+  Shell-signed client certificate at enroll (its private key never
+  leaves the machine), the server resolves the machine from that cert
+  (mTLS), and `/api/login` is cert-gated with per-IP rate-limit and
+  lockout. STATUS.md carries the live task board.
+
 ## Repository layout
 
 ```
-cmd/peanutd/      server daemon
-cmd/peanut/       client CLI
-internal/config/  configuration (TOML)
-internal/auth/    admin login (PBKDF2-SHA256)
-internal/store/   content-addressed object store + SQLite index
-internal/api/     HTTPS API (status / health / machines / enroll / login / pool)
+cmd/peanutd/       server daemon
+cmd/peanut/        client CLI (enroll / backup / restore / schedule / watch)
+cmd/poolctl/       privileged helper (pool mount ops via sudoers)
+internal/config/   configuration (TOML)
+internal/auth/     admin login (PBKDF2-SHA256)
+internal/store/    content-addressed object store + SQLite index
+internal/api/      HTTPS API (status / health / machines / enroll / login / pool)
+internal/crypto/   at-rest encryption (AES-256-GCM object frames)
+internal/beacon/   LAN presence beacon + idempotent backup nudges
+internal/schedule/ Shell-side overdue-backup monitor (nudges lapsed nuts)
+internal/fsinfo/   storage-mount detection (SQLite journal-mode choice)
+internal/helper/   runs cmd/poolctl (the privileged helper)
 ```
 
 ## Development

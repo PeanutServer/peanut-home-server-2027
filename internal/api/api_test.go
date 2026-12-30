@@ -2,10 +2,13 @@ package api
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -370,5 +373,97 @@ func TestScheduleEndpoint(t *testing.T) {
 	code, body = postJSON(t, s, "/api/machines/schedule", `{"schedule":"11:00"}`, "")
 	if code != http.StatusUnauthorized {
 		t.Fatalf("schedule without token: want 401, got %d %s", code, body)
+	}
+}
+
+// TestEnrollReEnrollGate covers the D9 fork-3 hole: knowing a nut's name
+// must not be enough to claim it. Re-enrolling an existing name requires
+// its current token; a rejected re-enroll must not rotate anything; a
+// successful one rotates the token; and a legacy pre-token machine (empty
+// token) enrolls freely and is then adopted into the token world.
+func TestEnrollReEnrollGate(t *testing.T) {
+	pool := t.TempDir()
+	s, _, st := newTestServer(t, pool)
+	postJSON(t, s, "/api/setup", `{"shell_name":"S","admin_user":"a","password":"longenough","pool":"`+pool+`"}`, "")
+	admin := loginToken(t, s, "a", "longenough")
+
+	// A new name enrolls freely and gets a token.
+	code, body := postJSON(t, s, "/api/machines/enroll", `{"name":"Gate Nut","os":"linux"}`, admin)
+	if code != http.StatusOK {
+		t.Fatalf("enroll: %d %s", code, body)
+	}
+	var en map[string]string
+	json.Unmarshal([]byte(body), &en)
+	tok1 := en["token"]
+	if tok1 == "" {
+		t.Fatal("no nut token")
+	}
+
+	// Re-enroll without the token -> 403 (name alone is not ownership).
+	if code, _ = postJSON(t, s, "/api/machines/enroll", `{"name":"Gate Nut","os":"linux"}`, admin); code != http.StatusForbidden {
+		t.Fatalf("re-enroll w/o token: want 403, got %d", code)
+	}
+	// Wrong token -> 403.
+	if code, _ = postJSON(t, s, "/api/machines/enroll", `{"name":"Gate Nut","os":"linux","token":"deadbeef"}`, admin); code != http.StatusForbidden {
+		t.Fatalf("re-enroll w/ wrong token: want 403, got %d", code)
+	}
+
+	// The rejected re-enrolls must not have rotated the token: tok1 still works.
+	data := []byte("gate test object")
+	sha := store.ID(data)
+	req := httptest.NewRequest("PUT", "/api/objects/"+sha, bytes.NewReader(data))
+	req.Header.Set("Authorization", "Bearer "+tok1)
+	w := httptest.NewRecorder()
+	s.mux.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("tok1 after rejected re-enrolls: want 200, got %d", w.Code)
+	}
+
+	// Correct token -> 200 and the token rotates.
+	code, body = postJSON(t, s, "/api/machines/enroll",
+		`{"name":"Gate Nut","os":"linux","token":`+strconv.Quote(tok1)+`}`, admin)
+	if code != http.StatusOK {
+		t.Fatalf("re-enroll w/ token: %d %s", code, body)
+	}
+	json.Unmarshal([]byte(body), &en)
+	tok2 := en["token"]
+	if tok2 == "" || tok2 == tok1 {
+		t.Fatalf("token not rotated: %q -> %q", tok1, tok2)
+	}
+
+	// The new token authenticates; the old one is dead.
+	req2 := httptest.NewRequest("GET", "/api/objects/"+sha, nil)
+	req2.Header.Set("Authorization", "Bearer "+tok2)
+	w2 := httptest.NewRecorder()
+	s.mux.ServeHTTP(w2, req2)
+	if w2.Code != http.StatusOK {
+		t.Fatalf("tok2 GET: want 200, got %d", w2.Code)
+	}
+	req3 := httptest.NewRequest("GET", "/api/objects/"+sha, nil)
+	req3.Header.Set("Authorization", "Bearer "+tok1)
+	w3 := httptest.NewRecorder()
+	s.mux.ServeHTTP(w3, req3)
+	if w3.Code != http.StatusUnauthorized {
+		t.Fatalf("tok1 after rotation: want 401, got %d", w3.Code)
+	}
+
+	// Legacy pre-token machine: nothing to prove against, so re-enroll is
+	// free — and it adopts the machine into the token world.
+	sum := sha256.Sum256([]byte("Legacy Nut"))
+	legacyID := "m-" + hex.EncodeToString(sum[:])[:12]
+	if err := st.AddMachine(legacyID, "Legacy Nut", "linux"); err != nil {
+		t.Fatalf("AddMachine: %v", err)
+	}
+	code, body = postJSON(t, s, "/api/machines/enroll", `{"name":"Legacy Nut","os":"linux"}`, admin)
+	if code != http.StatusOK {
+		t.Fatalf("legacy re-enroll: want 200, got %d %s", code, body)
+	}
+	json.Unmarshal([]byte(body), &en)
+	if en["token"] == "" {
+		t.Fatal("legacy re-enroll issued no token")
+	}
+	// ...and now the gate applies to it too.
+	if code, _ = postJSON(t, s, "/api/machines/enroll", `{"name":"Legacy Nut","os":"linux"}`, admin); code != http.StatusForbidden {
+		t.Fatalf("legacy re-enroll after adoption: want 403, got %d", code)
 	}
 }

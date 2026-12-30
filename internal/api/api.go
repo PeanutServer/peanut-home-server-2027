@@ -387,6 +387,7 @@ func (s *Server) routes() {
 			Name     string `json:"name"`
 			OS       string `json:"os"`
 			Schedule string `json:"schedule"`
+			Token    string `json:"token"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Name == "" {
 			http.Error(w, "name required", http.StatusBadRequest)
@@ -394,12 +395,42 @@ func (s *Server) routes() {
 		}
 		sum := sha256.Sum256([]byte(req.Name))
 		id := "m-" + hex.EncodeToString(sum[:])[:12]
+
+		// Re-enroll gate (D9 fork 3): the name is not proof of ownership.
+		// If this name is already enrolled with a token, re-enrolling
+		// requires that token — otherwise a LAN bot that merely knows the
+		// name could claim it, rotate the token, and read the backups.
+		// A machine that exists with an empty (legacy pre-token) token has
+		// nothing to prove against and enrolls freely.
+		cur, exists, err := s.store.MachineToken(id)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		if exists && cur != "" && subtle.ConstantTimeCompare([]byte(req.Token), []byte(cur)) != 1 {
+			writeJSON(w, http.StatusForbidden, map[string]string{
+				"error": "this nut name is already enrolled: re-enroll requires its " +
+					"token (find it in client.toml on that machine, or ask an admin " +
+					"to reset it)",
+			})
+			return
+		}
+
 		tok := make([]byte, 16)
 		if _, err := rand.Read(tok); err != nil {
 			http.Error(w, err.Error(), 500)
 			return
 		}
-		if err := s.store.AddMachine(id, req.Name, req.OS); err != nil {
+		if exists {
+			// Keep the original row (created stamp, last_backup); refresh OS
+			// if the client reports one, then rotate the token below.
+			if req.OS != "" {
+				if err := s.store.SetMachineOS(id, req.OS); err != nil {
+					http.Error(w, err.Error(), 500)
+					return
+				}
+			}
+		} else if err := s.store.AddMachine(id, req.Name, req.OS); err != nil {
 			http.Error(w, err.Error(), 500)
 			return
 		}

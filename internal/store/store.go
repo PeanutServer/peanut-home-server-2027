@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/peanut-hs/peanut/internal/crypto"
 	"github.com/peanut-hs/peanut/internal/fsinfo"
 	_ "modernc.org/sqlite"
 )
@@ -45,6 +46,7 @@ type Store struct {
 	poolSet     bool
 	fs          fsinfo.Info
 	journalMode string
+	key         []byte // master key for at-rest object encryption (D9)
 }
 
 // Open opens the pre-split single-directory layout: index and objects
@@ -67,6 +69,11 @@ func OpenWith(home, pool, journalOverride string) (*Store, error) {
 		return nil, err
 	}
 	s := &Store{home: homeAbs}
+	key, err := crypto.LoadOrCreate(filepath.Join(homeAbs, "master.key"))
+	if err != nil {
+		return nil, err
+	}
+	s.key = key
 	if pool != "" {
 		poolAbs, err := filepath.Abs(pool)
 		if err != nil {
@@ -146,6 +153,7 @@ func (s *Store) migrateSchema() error {
 	hasLast := false
 	hasToken := false
 	hasSched := false
+	hasCertFP := false
 	for rows.Next() {
 		var cid, notnull, pk int
 		var name, ctype string
@@ -163,6 +171,9 @@ func (s *Store) migrateSchema() error {
 		if name == "schedule" {
 			hasSched = true
 		}
+		if name == "cert_fp" {
+			hasCertFP = true
+		}
 	}
 	rows.Close()
 	if !hasLast {
@@ -177,6 +188,14 @@ func (s *Store) migrateSchema() error {
 	}
 	if !hasSched {
 		if _, err := s.db.Exec(`ALTER TABLE machines ADD COLUMN schedule TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
+	if !hasCertFP {
+		// D9: fingerprint (hex sha256 of DER) of the client certificate
+		// this machine presents on mTLS. Cert-first identity; empty =
+		// token grace (pre-cert clients keep working until re-enroll).
+		if _, err := s.db.Exec(`ALTER TABLE machines ADD COLUMN cert_fp TEXT NOT NULL DEFAULT ''`); err != nil {
 			return err
 		}
 	}
@@ -238,25 +257,29 @@ func (s *Store) Put(data []byte) (string, error) {
 		return "", err
 	}
 	tmp := p + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+	enc, err := crypto.Encrypt(data, s.key)
+	if err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(tmp, enc, 0o644); err != nil {
 		return "", err
 	}
 	if err := os.Rename(tmp, p); err != nil {
 		os.Remove(tmp)
 		return "", err
 	}
-	_, err := s.db.Exec(`INSERT OR IGNORE INTO objects(id, size, created) VALUES(?,?,?)`,
+	_, err = s.db.Exec(`INSERT OR IGNORE INTO objects(id, size, created) VALUES(?,?,?)`,
 		id, len(data), time.Now().Unix())
 	return id, err
 }
 
 // Get returns the blob for id.
 func (s *Store) Get(id string) ([]byte, error) {
-	data, err := os.ReadFile(objectPath(s.root, id))
+	raw, err := os.ReadFile(objectPath(s.root, id))
 	if err != nil {
 		return nil, err
 	}
-	return data, nil
+	return crypto.Decrypt(raw, s.key)
 }
 
 // Has reports whether the object exists on disk.
@@ -291,10 +314,47 @@ func (s *Store) SetMachineToken(id, tok string) error {
 	return err
 }
 
+// MachineToken returns the machine's bearer token and whether the machine
+// exists at all. An existing machine with an empty token is a legacy
+// pre-token row: there is nothing to prove ownership with, so the enroll
+// gate treats it as new (and the re-enroll adopts it into the token world).
+func (s *Store) MachineToken(id string) (token string, exists bool, err error) {
+	err = s.db.QueryRow(`SELECT COALESCE(token, '') FROM machines WHERE id=?`, id).Scan(&token)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	return token, err == nil, err
+}
+
+// SetMachineOS refreshes a machine's recorded OS (used on re-enroll).
+func (s *Store) SetMachineOS(id, os string) error {
+	_, err := s.db.Exec(`UPDATE machines SET os=? WHERE id=?`, os, id)
+	return err
+}
+
 // MachineByToken resolves a nut bearer token to its machine id.
 func (s *Store) MachineByToken(tok string) (string, error) {
 	var id string
 	err := s.db.QueryRow(`SELECT id FROM machines WHERE token=?`, tok).Scan(&id)
+	return id, err
+}
+
+// SetMachineCertFP records the fingerprint (hex sha256 of the DER cert)
+// of the client certificate a machine presents on mTLS (D9). Issued at
+// enroll whenever the client sends a CSR; re-enroll rotates it.
+func (s *Store) SetMachineCertFP(id, fp string) error {
+	_, err := s.db.Exec(`UPDATE machines SET cert_fp=? WHERE id=?`, fp, id)
+	return err
+}
+
+// MachineByCertFP resolves a client certificate fingerprint to its
+// machine id (D9 cert-first identity). Returns "" when unknown.
+func (s *Store) MachineByCertFP(fp string) (string, error) {
+	var id string
+	err := s.db.QueryRow(`SELECT id FROM machines WHERE cert_fp=? AND cert_fp<>''`, fp).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
 	return id, err
 }
 
@@ -486,11 +546,12 @@ type Machine struct {
 	Created    int64
 	LastBackup int64
 	Schedule   string
+	CertFP     string
 }
 
 // Machines lists registered machines (oldest first).
 func (s *Store) Machines() ([]Machine, error) {
-	rows, err := s.db.Query(`SELECT id, name, os, created, last_backup, schedule FROM machines ORDER BY created`)
+	rows, err := s.db.Query(`SELECT id, name, os, created, last_backup, schedule, COALESCE(cert_fp,'') FROM machines ORDER BY created`)
 	if err != nil {
 		return nil, err
 	}
@@ -498,7 +559,7 @@ func (s *Store) Machines() ([]Machine, error) {
 	out := []Machine{}
 	for rows.Next() {
 		var m Machine
-		if err := rows.Scan(&m.ID, &m.Name, &m.OS, &m.Created, &m.LastBackup, &m.Schedule); err != nil {
+		if err := rows.Scan(&m.ID, &m.Name, &m.OS, &m.Created, &m.LastBackup, &m.Schedule, &m.CertFP); err != nil {
 			return nil, err
 		}
 		out = append(out, m)

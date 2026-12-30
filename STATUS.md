@@ -2,6 +2,97 @@
 
 Source of truth for the project. Read FIRST after any crash/compaction.
 
+## STATUS: ACTIVE (2026-12-30) - release 0.3.0: D9 layer 2 + re-enroll fix + p12 writer
+
+Reopened 2026-12-29: closed the re-enroll hole found in the D9 security
+review. Daemon RUNNING again (/opt/peanut/peanutd, config
+/etc/peanut/peanut.toml, deployed WITH the fix). Committed 2026-12-30 as
+release 0.3.0 (local, NO remote): D9 layer 2 (at-rest encryption +
+re-enroll gate) + the new internal/p12 PKCS#12 writer (openssl-verified).
+All tests green (56). RESUME POINT: D9 layer 1 wiring - d9-p12 DONE,
+d9-pairing is next (it consumes internal/p12). See the task board below.
+Full detail in the Current state section below.
+
+## D9 layer-1 task board (LIVE - update in the same session as the work)
+
+Baseline 2026-12-29 night: go build/vet/test ALL GREEN (51+ tests, incl.
+internal/crypto + store at-rest encryption = D9 layer 2 DONE, uncommitted).
+Everything sits uncommitted on top of 0bc6ddb; commit is HELD until layer 1
+lands so the commit is one testable unit. Go at /usr/local/go/bin (not on
+default PATH).
+
+- [x] d9-store-certfp  DONE (store.go, uncommitted): cert_fp column
+  migration + SetMachineCertFP(id, fpHex) + MachineByCertFP(fp) -> machine
+  id + MachineInfo.CertFP (verified in tree 2026-12-30).
+- [ ] d9-issue-cert    Enroll issues a Shell-CA client cert: the enroll
+  request carries the CSR (base64 DER); server verifies the self-signature
+  (csr.CheckSignature) and CN == nut name; signs a P-256 cert (10y, fork 2)
+  with ExtKeyUsageClientAuth; stores cert_fp; returns the PEM cert in the
+  enroll response. The re-enroll gate already guards cert issuance for
+  existing names.
+- [ ] d9-mtls          Server TLS: ClientAuth = VerifyClientCertIfGiven
+  (NOT RequireAndVerifyClientCert - chicken-and-egg: the pairing endpoint
+  and SPA must be reachable BEFORE any cert exists; NOT RequestClientCert
+  either - Go only VERIFIES a presented cert at >= VerifyClientCertIfGiven,
+  crypto/tls/handshake_server.go:978; RequestClientCert never verifies).
+  ClientCAs = Shell CA pool, MinVersion TLS1.2. Invalid cert -> handshake
+  abort; no cert -> connection proceeds (the login gate enforces the cert
+  at /api/login instead).
+- [ ] d9-authnut       authNut cert-first: sha256(cert.Raw) hex ->
+  machines.cert_fp -> machine id; bearer-token fallback = grace for
+  pre-cert clients (nothing breaks). Admin-browser certs are NOT nuts (no
+  machines row) -> cert miss falls through to token -> 401 on object
+  endpoints. Correct by design: the browser cert gates LOGIN only.
+- [ ] d9-login         /api/login cert gate (fork 4), enforced only when
+  TLS is enabled (s.cfg.TLS): non-TLS dev/test servers have no certs at
+  all, and newTestServer sets TLS=false, so existing tests stay green.
+  New tests fake r.TLS = &tls.ConnectionState{PeerCertificates: ...}.
+  No cert -> 428 + "pair this browser" hint. Rate-limit: per-IP
+  in-memory, 10 failed password attempts -> 15-min lockout, 429 +
+  Retry-After; only password failures count (428s don't); success resets.
+- [ ] d9-pairing       Pairing code: generated at setup POST (8 chars,
+  alphabet without confusables), persisted in config (pairing_code key),
+  returned ONCE in the setup POST response - NOT in public GET /api/setup
+  (else any LAN bot reads it). Admin-session endpoints: GET
+  /api/pairing/code (re-show), POST /api/pairing/regen. POST /api/pairing
+  {code} -> server generates a P-256 key + Shell-CA cert, returns
+  {p12: base64, password, filename} (TLS transports the private key -
+  documented tradeoff vs browser-side keygen; WebCrypto CSR is heavy).
+- [ ] d9-client        `peanut enroll`: P-256 keygen + CSR (CN = nut name)
+  in the enroll body; save client.crt / client.key (0600) beside
+  client.toml; newClient loads them -> mTLS on EVERY call (backup,
+  restore, schedule, status).
+- [ ] d9-webui         web.html: show the pairing code after setup; on
+  login 428 -> pairing form (paste code -> download .p12 + show its
+  password -> "import it, then continue" -> retry login).
+- [x] d9-p12           NEW internal/p12: stdlib-only PKCS#12 writer
+  (encoding/asn1, PBE-encrypted safe contents + MAC). RESEARCH COMPLETE
+  2026-12-30 (structure + crypto): full ASN.1 layout confirmed via
+  `openssl asn1parse` + probe (PFX v3; authSafe = pkcs7-data 1.7.1;
+  CI0 = encryptedData{certBag}, CI1 = data{keyBag}; SafeBag children
+  06/A0/31-bare-SET; key bag = EncryptedPrivateKeyInfo, NO version;
+  localKeyID = SHA-1(certDER) on both bags; friendlyName optional).
+  Facts in DESIGN.md D9 "PKCS#12 writer facts" + skill refs/pkcs12.md.
+  Refs + probes in /opt/data/cache/scratch (ref2.p12, legacy3des.p12,
+  h.p12, p12probe6.go) - scratch prunes at 24h idle; regenerate with:
+  `openssl pkcs12 -export -inkey k.pem -in c.pem -passout pass:testpw
+  -certpbe AES-256-CBC -keypbe AES-256-CBC -macalg sha256` (ref2), the
+  same with -certpbe/-keypbe PBE-SHA1-3DES -macalg sha1 (legacy), or a
+  plain default export (no PBE/MAC flags) for the h.p12 layout.
+  DONE 2026-12-30: internal/p12 written (stdlib-only); openssl
+  acceptance passing (-info reads it, key+cert round-trip identical,
+  tamper -> Mac verify error, CA chain rides as a second cert bag).
+  Tests in internal/p12 (5 new). Remaining manual step: browser (NSS)
+  import in d9-deploy.
+- [ ] d9-tests         Old + new tests green; gofmt/vet; fingerprint scan;
+  count tests via `go test -v | grep -c -- '--- PASS'` before writing any
+  number into STATUS.md.
+- [ ] d9-deploy        Dev box: rebuild, restart as user peanut, live-
+  verify mTLS (curl --cert/--key), login gate (428 without cert, 200 with),
+  pairing flow end-to-end, then re-enroll a test nut with the CSR client.
+- [ ] d9-docs          STATUS.md + DESIGN.md updated in the SAME session;
+  local git commit (NO remote - user: we never push).
+
 ## What
 
 Recreate and modernize Windows Home Server 2011. One central server protects
@@ -80,6 +171,116 @@ centralized management, and complete bare-metal recovery over the LAN.
        (last/next backup, error). Healthy = the peanut; not OK = turns red
        or becomes a ROTTED BLACK PEANUT (user's idea - fun, exact states
        TBD when the connector UI is built).
+- 2026-12-29: Security design + at-rest encryption (user). Threat model: a
+  LAN intruder "restores" a nut to reach the data, so each nut needs a
+  hack-resistant identity and the pool must hold a secure format. DESIGN.md
+  gained D8 (multi-user accounts + moderation) and D9 (per-nut mTLS +
+  at-rest encryption + login gate). Built + tested D9 layer 2 (self-contained):
+  new internal/crypto (AES-256-GCM under a master key, legacy-tolerant frame,
+  stdlib-only) and the store now encrypts on Put / decrypts on Get; the object
+  id stays SHA-256(plaintext) so global dedup is untouched. Master key = 0600
+  file in the data dir, NOT the pool. mTLS (layer 1) + login gate = next.
+  50 tests green (was 43); backup/restore E2E passes with encryption live.
+- 2026-12-29: PAUSED - closed Peanut for now (swapped projects to thwart an
+  attack). Daemon stopped. Uncommitted work on top of 0bc6ddb:
+  internal/crypto (new, at-rest encryption), store rewire (D9 layer 2),
+  DESIGN D8/D9, STATUS. HOLD the git commit until the next push - we want a
+  testable commit then.
+  NEXT when we resume: D9 layer 1 = per-nut mTLS client certs (each nut keeps
+  its private key; the server requires a Shell-signed client cert on
+  backup/restore AND on /api/login) + login gate (cert + per-IP
+  rate-limit/lockout). Then D8 (multi-user accounts + moderation).
+
+- 2026-12-29: CLOSED the re-enroll hole from the D9 security review (DESIGN
+  fork 3 amended, same day). Re-enrolling an EXISTING nut name now requires
+  that nut's current bearer token (constant-time compare; 403 without it;
+  rejected attempts rotate nothing). New names enroll freely; a legacy
+  machine with an empty (pre-token) token enrolls freely and is ADOPTED
+  into the token world - office-pc on the dev box was exactly that (first
+  re-enroll adopted it, second is gated); kitchen-pc already had a token
+  and was gated immediately. Client: `peanut enroll` retries automatically
+  with the saved client.toml token, else prompts for the token (TTY only).
+  Code: store.MachineToken/SetMachineOS; enroll gate in api.go;
+  enrollAttempt (auto-retry + prompt) in main.go. TestEnrollReEnrollGate
+  added: 51 tests green (was 50; counted via --- PASS), gofmt/build/vet
+  clean, fingerprint scan clean. Deployed to dev box (peanutd + peanut +
+  poolctl copied to /opt/peanut) and LIVE VERIFIED against the running
+  daemon: fresh enroll -> token; no/wrong token -> 403; rejected attempts
+  rotate nothing (old token still PUTs); correct token -> 200 + rotation;
+  old token dead (401) after rotation; legacy adoption path confirmed.
+  Git commit still HELD per the pause note (testable-commit rule).
+- 2026-12-29 night: D9 layer-1 design pinned + baseline verified (no code
+  committed yet this turn). Baseline: build/vet/test all green incl. layer 2
+  (crypto + store encryption). Key implementation decisions (details +
+  task board in the section above): mTLS = VerifyClientCertIfGiven (Go only
+  verifies presented certs at that level; RequireAndVerifyClientCert would
+  lock out the pairing flow's chicken-and-egg); enroll carries a CSR the
+  server signs (CN must equal the nut name; self-signature checked);
+  authNut cert-first with token grace; /api/login cert-gated (TLS-enabled
+  servers only) + per-IP rate-limit 10 fails / 15 min; pairing code minted
+  at setup, returned once, gates a server-issued .p12 for the admin
+  browser; stdlib-only internal/p12 writer. DESIGN.md D9 amended to match.
+
+- 2026-12-30: PKCS#12 research CLOSED (d9-p12 prep). The MAC algorithm
+  is empirically verified - the earlier "no candidate matches" was a bug
+  in my probe's KDF, not the spec. Facts (full version in DESIGN.md D9):
+  1. MAC key = RFC 7292 B.2 KDF, ID=3, password BMP-encoded + NULL
+     terminator, key length = digest output length.
+  2. The KDF diversifier D is 64 BYTES (v/8 copies of the ID byte,
+     v = 512 bits). My probe had 8 - that was the whole mystery; with
+     64 bytes BOTH reference MACs match (ref2.p12 SHA-256,
+     legacy3des.p12 SHA-1).
+  3. MAC message = contents of the Data inside the authSafe ContentInfo
+     (the BER of AuthenticatedSafe as it sits in the OCTET STRING),
+     RFC 7292 5.1 - NOT the outer PFX DER.
+  4. PBES2 cert bags: PBKDF2-HMAC-SHA256 (explicit prf OID
+     1.2.840.113549.2.9), 2048 iters, 16-byte salt, password as RAW
+     bytes - NO BMP (PKCS#5 has no BMP rule). Verified by decryption:
+     raw -> valid DER, BMP -> garbage.
+  5. Probe nit (cosmetic): the legacy-3DES decrypt case never ran -
+     my oid3DESCBC constant is missing a byte (should be
+     1.2.840.113549.1.12.1.3). KDF core is proven by the two MAC
+     matches anyway; re-verify id=1/2 when the writer emits 3DES.
+  Also confirmed: d9-store-certfp is fully implemented in store.go
+  (accessors included) - task board updated. Nothing else touched.
+
+- 2026-12-30: PKCS#12 structure research CLOSED (d9-p12 prep, part 2).
+  Full ASN.1 layout pinned with `openssl asn1parse` on three refs +
+  p12probe6.go (dumps the tree, verifies the MAC, decrypts both bags):
+  1. PFX v3 = SEQUENCE { INTEGER 3, authSafe ContentInfo, macData };
+     authSafe contentType = pkcs7-data 1.2.840.113549.1.7.1 (the skill
+     ref's ".7.2" was wrong - fixed).
+  2. AuthenticatedSafe default split: CI0 = encryptedData (1.7.6) {
+     PKCS#7 EncryptedData SEQUENCE { version 0, algId, ct } } wrapping
+     SafeList{certBag}; CI1 = data (1.7.1) wrapping SafeList{keyBag}
+     (plaintext - the key bag is already shrouded).
+  3. SafeBag children = 06 / A0 / 31 (bare SET bagAttributes, NOT [1]
+     IMPLICIT A1); Attribute = SEQUENCE { OID, SET OF values }.
+  4. Key bag bagValue[0] = EncryptedPrivateKeyInfo { algId, OCTET
+     STRING } - NO version INTEGER (the version is in CI0's
+     EncryptedData; the skill ref conflated them - fixed).
+  5. localKeyID (1.9.21) rule RESOLVED: SHA-1 of the WHOLE certificate
+     DER, same value on both bags (verified h.p12 + ref2.p12; NOT
+     sha1(SPKI)/sha1(publicKey)). friendlyName (1.9.20) optional -
+     plain export omits it.
+  DESIGN.md D9 + skill refs/pkcs12.md updated to match. Nothing else
+  touched.
+
+- 2026-12-30: PKCS#12 writer IMPLEMENTED + release 0.3.0 committed
+  (d9-p12 DONE). New internal/p12: stdlib-only PFX writer producing the
+  exact layout pinned by the research (PFX v3; CI0 encryptedData{certBag},
+  CI1 data{pkcs8ShroudedKeyBag}; PBES2/PBKDF2-HMAC-SHA256 + AES-256-CBC;
+  SHA-256 MAC via B.2 KDF, 64-byte diversifier; localKeyID = SHA-1(certDER)
+  on both bags; optional friendlyName + CA chain). Verified against
+  openssl 3.5.7: -info reads it, key+cert round-trip identical, flipped
+  byte -> "Mac verify error", CA chain rides as a second cert bag.
+  Tests: internal/p12 hermetic structure + openssl acceptance/tamper/
+  round-trip (5 new; suite 56 green, counted via --- PASS). Version
+  bumped 0.2.0 -> 0.3.0 (config.go + config_test.go). Committed as a
+  local release (NO remote - we never push). Next: d9-pairing wires
+  internal/p12 into /api/pairing; browser (NSS) import is the remaining
+  manual check in d9-deploy.
+
 - (update this section in the SAME session as the work - it is the compaction handoff)
 
 ## Phase 1 progress
@@ -209,11 +410,37 @@ centralized management, and complete bare-metal recovery over the LAN.
     window, no-schedule, never-backed-up), BackupFrame fields,
     Discover-skips-nudge. Not yet deployed.
 
+- 2026-12-29: At-rest encryption (D9 layer 2) - objects are now ciphertext.
+  - internal/crypto (stdlib-only): AES-256-GCM. On-disk frame = magic "PN1\0"
+    + 12-byte random nonce + ciphertext + 16-byte GCM tag (Overhead = 32 B).
+    Decrypt: no magic prefix -> legacy plaintext returned unchanged (an
+    upgrade loses no data); wrong key / corrupt frame -> AEAD tag error
+    (tamper-detection). LoadOrCreate: 32-byte 0600 master key at
+    <data_dir>/master.key, the single source of truth for the key.
+  - store: OpenWith loads/creates the key; Put seals the bytes BEFORE writing
+    (object id = SHA-256 of the PLAINTEXT, so dedup is preserved); Get opens
+    the frame. Verify still checks SHA-256(plaintext)==id.
+  - Go 1.27 gotcha: cipher.NewGCM returns cipher.AEAD (the old cipher.GCM
+    interface was folded into AEAD) - return type is cipher.AEAD.
+  - Tests: internal/crypto (roundtrip, ciphertext!=plaintext, wrong-key,
+    tamper, legacy passthrough, key load/create) + internal/store/
+    encrypt_test.go (object is ciphertext on disk, dedups to 1 file, reads
+    back; legacy plaintext object still reads + verifies). 50 green (was 43).
+  - Backup/restore E2E (peanut_br_e2e.sh) passes with encryption live:
+    enroll, full backup, skip-unchanged, incremental, restore w/ matching
+    sha256, dedup (alpha-copy == same object as alpha). 4 objects on disk =
+    alpha + big.bin + greeting-v1 + greeting-v2 (correct).
+  - Not yet built (D9 layer 1 + login gate): per-nut mTLS client certs,
+    cert-gated /api/login + admin endpoints, per-IP rate-limit/lockout.
+  - Not yet deployed to the dev box.
+
 ## Files
 
 - STATUS.md - this file
-- DESIGN.md - design doc: decisions D1-D4 (stack, storage layout, install, ports)
-- cmd/peanutd, cmd/peanut, internal/{config,store,api,auth,fsinfo} - code
+- DESIGN.md - design doc: decisions D1-D9 (stack, storage layout, install,
+  ports, interfaces, principles, backup model, multi-user, nut auth/encryption)
+- cmd/peanutd, cmd/peanut, cmd/poolctl, internal/{config,store,api,auth,
+  fsinfo,crypto,beacon,schedule} - code
 - install.sh, peanutd.service, peanut-health.{service,timer} - deployment
 
 ## Run / deploy steps

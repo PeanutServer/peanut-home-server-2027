@@ -103,9 +103,21 @@ func main() {
 }
 
 // doEnroll registers this machine as a nut and saves the client config.
+// If the name is already enrolled, the Shell requires the existing token
+// to prove ownership (D9 re-enroll gate). A machine that still has its
+// client.toml retries automatically with the saved token; otherwise the
+// user is prompted for it.
 func doEnroll(serverURL, caFile string, insecure bool, name string) {
 	client := newClient(serverURL, caFile, insecure)
-	body, _ := json.Marshal(map[string]string{"name": name, "os": osName()})
+	tok := ""
+	if cfg := loadClientConfig(); cfg.Token != "" && cfg.Server == serverURL {
+		tok = cfg.Token
+	}
+	enrollAttempt(client, serverURL, caFile, name, tok)
+}
+
+func enrollAttempt(client *http.Client, serverURL, caFile, name, token string) {
+	body, _ := json.Marshal(map[string]string{"name": name, "os": osName(), "token": token})
 	resp, err := client.Post(serverURL+"/api/machines/enroll", "application/json", strings.NewReader(string(body)))
 	if err != nil {
 		fatal(err)
@@ -113,6 +125,18 @@ func doEnroll(serverURL, caFile string, insecure bool, name string) {
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(resp.Body)
 	out := strings.TrimSpace(string(b))
+	if resp.StatusCode == http.StatusForbidden && token == "" && isTTY() {
+		fmt.Println()
+		fmt.Println("This nut name is already enrolled — the Shell wants its token")
+		fmt.Println("to prove ownership. Find it in client.toml on that machine,")
+		fmt.Println("or ask an admin to reset it.")
+		t := strings.TrimSpace(prompt("Token", ""))
+		if t == "" {
+			fatal(fmt.Errorf("re-enroll cancelled"))
+		}
+		enrollAttempt(client, serverURL, caFile, name, t)
+		return
+	}
 	if resp.StatusCode != 200 {
 		fatal(fmt.Errorf("HTTP %d: %s", resp.StatusCode, out))
 	}
