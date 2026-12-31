@@ -2,7 +2,7 @@
 
 Source of truth for the project. Read FIRST after any crash/compaction.
 
-## STATUS: ACTIVE (2026-12-31) - v0.5.2 - one-click self-update - 87 tests
+## STATUS: ACTIVE (2026-12-31) - v0.5.2 - one-click self-update - 89 tests
 
 The "Check for updates" notice used to tell the admin to run
 `git pull && sudo bash install.sh in /workspace/...` - a path that
@@ -31,7 +31,7 @@ failed. The server no longer expects anyone to have a terminal.
   marker says running).
 - index.html: the update notice becomes a real button with live
   progress (phase + log tail) instead of a command to copy.
-- Tests: TestResolveRepoDir + TestSelfUpdateEndpoint. 87 total,
+- Tests: TestResolveRepoDir + TestSelfUpdateEndpoint. 89 total,
   verified via `go test -v ./... | grep -c "=== RUN"`.
 
 Same-day hardening (commits a4446d0, ffdebc2; deployed + E2E-verified
@@ -56,6 +56,18 @@ survives the restart, post-check up to date):
   rotation and role changes keep the file in sync; expired entries are
   dropped on load and on login. TestSessionsSurviveRestart pins it: a
   second Server over the same config path still accepts the old token.
+- Private-repo update check (user note: the team repo is private):
+  the anonymous GitHub API 404s on a private repo, which would leave
+  the panel unable to offer an update at all. checkForUpdates now
+  falls back to `git ls-remote origin main` in the checkout itself -
+  the same credentials the updater's git pull will use, so a check
+  that succeeds means the update can succeed. The response carries
+  "check": "github-api" | "git" so the path is visible. Tests:
+  TestUpdatesPrivateRepoFallback (stubbed 404 + local bare repo as
+  the remote, no network) + TestLsRemoteHeadEdges. NOTE: as of this
+  commit the GitHub API reports the repo visibility=public, so the
+  API path is what answers today; the fallback covers the private
+  state.
 - The running marker's started_at is an RFC3339 string (a time.Time
   field with omitempty still serialises the zero value - finished
   markers printed 0001-01-01T00:00:00Z); the stale-running check

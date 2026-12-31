@@ -362,31 +362,47 @@ func (s *Server) checkForUpdates() map[string]any {
 		"commit_known": commit != "" && commit != "unknown",
 		"checked_at":   time.Now().UTC().Format(time.RFC3339),
 	}
+	sha, date, apiErr := s.githubHead()
+	if apiErr == nil {
+		body["check"] = "github-api"
+		body["latest"] = map[string]any{"commit": sha, "date": date}
+		body["update_available"] = updateAvailable(commit, sha)
+		return body
+	}
+	// Private-repo fallback: the anonymous GitHub API 404s on a
+	// private repo, but the checkout's own git credentials can see
+	// it - the same credentials the updater's git pull will use.
+	if s2 := lsRemoteHead(s.resolveRepoDir(), "origin"); s2 != "" {
+		body["check"] = "git"
+		body["latest"] = map[string]any{"commit": s2, "date": ""}
+		body["update_available"] = updateAvailable(commit, s2)
+		return body
+	}
+	body["error"] = apiErr.Error()
+	return body
+}
+
+// githubHead fetches the upstream head commit from the GitHub API.
+func (s *Server) githubHead() (sha, date string, err error) {
 	client := &http.Client{Timeout: 10 * time.Second}
 	req, err := http.NewRequest(http.MethodGet, githubCommitsURL, nil)
 	if err != nil {
-		body["error"] = err.Error()
-		return body
+		return "", "", err
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	resp, err := client.Do(req)
 	if err != nil {
-		body["error"] = "github unreachable: " + err.Error()
-		return body
+		return "", "", fmt.Errorf("github unreachable: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		body["error"] = fmt.Sprintf("github returned %s (rate-limited?)", resp.Status)
-		return body
+		return "", "", fmt.Errorf("github returned %s (rate-limited? or a private repo)", resp.Status)
 	}
 	var gh ghCommit
 	if err := json.NewDecoder(resp.Body).Decode(&gh); err != nil {
-		body["error"] = "unreadable github response: " + err.Error()
-		return body
+		return "", "", fmt.Errorf("unreadable github response: %w", err)
 	}
-	body["latest"] = map[string]any{"commit": gh.SHA, "date": gh.Commit.Committer.Date}
-	body["update_available"] = updateAvailable(commit, gh.SHA)
-	return body
+	return gh.SHA, gh.Commit.Committer.Date, nil
 }
 
 func (s *Server) routes() {

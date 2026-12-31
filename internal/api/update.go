@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -145,6 +146,29 @@ func repoDirFromMarker(path string) string {
 		return ""
 	}
 	return validRepoDir(string(b))
+}
+
+// lsRemoteHead returns the SHA that remote/main points at in the repo
+// at dir, using the checkout's own git credentials - which is what
+// makes the update check work on a PRIVATE repo, where the anonymous
+// GitHub API 404s. These are the same credentials the updater's
+// git pull will use, so a check that succeeds here means the update
+// itself can succeed. Empty string when unavailable.
+func lsRemoteHead(dir, remote string) string {
+	if dir == "" {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", "-c", "safe.directory="+dir, "-C", dir, "ls-remote", remote, "refs/heads/main")
+	out, err := cmd.Output()
+	if err != nil {
+		return ""
+	}
+	if f := strings.Fields(string(out)); len(f) > 0 {
+		return f[0]
+	}
+	return ""
 }
 
 // resolveRepoDir finds the source tree to update from: the repo_dir
