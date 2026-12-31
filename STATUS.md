@@ -44,6 +44,10 @@ overview raises a "storage pool full" alert.
   30 PUTs spread across two drives, limits persist to the config
   file, a full drive spills to the next, both full -> 503 + alert.
 
+- GitHub sync (2026-12-31): v0.5.3 (42a5ead) pushed to origin/main and
+  verified via git ls-remote - the testers' clone now carries the
+  current build, rebuilt dist/ prebuilts included. Remote == local.
+
 ## STATUS: ACTIVE (2026-12-31) - v0.5.2 - one-click self-update - 89 tests
 
 The "Check for updates" notice used to tell the admin to run
