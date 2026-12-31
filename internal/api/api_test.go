@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -465,5 +466,38 @@ func TestEnrollReEnrollGate(t *testing.T) {
 	// ...and now the gate applies to it too.
 	if code, _ = postJSON(t, s, "/api/machines/enroll", `{"name":"Legacy Nut","os":"linux"}`, admin); code != http.StatusForbidden {
 		t.Fatalf("legacy re-enroll after adoption: want 403, got %d", code)
+	}
+}
+
+// TestSessionsSurviveRestart: the self-update restarts the daemon
+// from inside an update flow; the dashboard must not lose its session
+// mid-update. A second Server over the same config path simulates the
+// restart.
+func TestSessionsSurviveRestart(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.Default()
+	cfg.TLS = boolPtr(false)
+	st, err := store.OpenWith(dir, "pool", "")
+	if err != nil {
+		t.Fatalf("OpenWith: %v", err)
+	}
+	t.Cleanup(func() { st.Close() })
+	cfgPath := dir + "/peanut.toml"
+	s1 := New(st, cfg, cfgPath, dir+"/poolctl")
+	postJSON(t, s1, "/api/setup", `{"shell_name":"S","admin_user":"a","password":"Longenough1x","pool":"`+dir+`"}`, "")
+	tok := loginToken(t, s1, "a", "Longenough1x")
+	// The session table must exist on disk for the restart to restore.
+	if _, err := os.Stat(s1.sessionsPath()); err != nil {
+		t.Fatalf("sessions.json not written: %v", err)
+	}
+	s2 := New(st, cfg, cfgPath, dir+"/poolctl")
+	code, body := do(t, s2, "GET", "/api/me", "", tok)
+	if code != http.StatusOK {
+		t.Fatalf("session after restart: %d %s", code, body)
+	}
+	// An unknown token stays unknown after the restart too.
+	code, _ = do(t, s2, "GET", "/api/me", "", "deadbeef")
+	if code != http.StatusUnauthorized {
+		t.Fatalf("bogus token after restart: %d", code)
 	}
 }

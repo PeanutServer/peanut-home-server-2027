@@ -57,11 +57,12 @@ type Server struct {
 	updCachedBody map[string]any
 	start         time.Time
 	mux           *http.ServeMux
-	// mu guards sessions: login tokens (in-memory, dropped on restart —
-	// the dashboard re-logs in, which is fine on a LAN). Each session
-	// carries its user's id + role (D8) so requests can be tiered:
-	// authAdmin (admin role), authUser (any account), authNut (nut
-	// cert/token).
+	// mu guards sessions: login tokens, persisted to sessions.json next
+	// to the config so a daemon restart - notably the self-update
+	// restart - does not bounce the dashboard back to the login screen
+	// mid-update. Each session carries its user's id + role (D8) so
+	// requests can be tiered: authAdmin (admin role), authUser (any
+	// account), authNut (nut cert/token).
 	mu       sync.Mutex
 	sessions map[string]userSession
 
@@ -110,6 +111,7 @@ func New(st *store.Store, cfg *config.Config, configPath, helperPath string) *Se
 	s := &Server{store: st, cfg: cfg, configPath: configPath, helperPath: helperPath,
 		start: time.Now(), mux: http.NewServeMux(), sessions: map[string]userSession{},
 		loginFails: map[string]int{}, loginLock: map[string]time.Time{}}
+	s.loadSessions()
 	s.routes()
 	// D8 upgrade path: a pre-D8 Shell's single config admin becomes
 	// the first users-table row, so logins keep working after upgrade.
@@ -209,6 +211,7 @@ func (s *Server) dropUserSessions(userID string) {
 			delete(s.sessions, t)
 		}
 	}
+	s.saveSessionsLocked()
 }
 
 // retagUserSessions updates the role carried by an account's sessions
@@ -220,6 +223,57 @@ func (s *Server) retagUserSessions(userID, role string) {
 		if ses.userID == userID {
 			ses.role = role
 			s.sessions[t] = ses
+		}
+	}
+	s.saveSessionsLocked()
+}
+
+// persistedSession is the on-disk shape of a session; userSession's
+// unexported fields do not survive encoding/json.
+type persistedSession struct {
+	UserID string    `json:"user_id"`
+	Role   string    `json:"role"`
+	Exp    time.Time `json:"exp"`
+}
+
+// sessionsPath keeps the session table next to the config. The
+// self-update restarts the daemon; without this the dashboard would
+// lose its session exactly while the admin is watching an update run.
+func (s *Server) sessionsPath() string { return filepath.Join(s.updateDir(), "sessions.json") }
+
+// saveSessionsLocked writes the session table atomically. Callers
+// hold s.mu. A failed write only means sessions do not survive the
+// next restart - the old behaviour - so it is not fatal.
+func (s *Server) saveSessionsLocked() {
+	out := make(map[string]persistedSession, len(s.sessions))
+	for t, ses := range s.sessions {
+		out[t] = persistedSession{UserID: ses.userID, Role: ses.role, Exp: ses.exp}
+	}
+	b, err := json.Marshal(out)
+	if err != nil {
+		return
+	}
+	tmp := s.sessionsPath() + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err == nil {
+		os.Rename(tmp, s.sessionsPath())
+	}
+}
+
+// loadSessions restores unexpired sessions from a previous run. A
+// missing or corrupt file simply starts clean.
+func (s *Server) loadSessions() {
+	b, err := os.ReadFile(s.sessionsPath())
+	if err != nil {
+		return
+	}
+	var out map[string]persistedSession
+	if json.Unmarshal(b, &out) != nil {
+		return
+	}
+	now := time.Now()
+	for t, ps := range out {
+		if now.Before(ps.Exp) {
+			s.sessions[t] = userSession{userID: ps.UserID, role: ps.Role, exp: ps.Exp}
 		}
 	}
 }
@@ -1374,6 +1428,7 @@ func (s *Server) routes() {
 				delete(s.sessions, t)
 			}
 		}
+		s.saveSessionsLocked()
 		s.mu.Unlock()
 		writeJSON(w, http.StatusOK, map[string]string{"token": token, "user": u.Username, "role": u.Role})
 	})
