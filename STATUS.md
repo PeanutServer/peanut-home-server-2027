@@ -2,7 +2,7 @@
 
 Source of truth for the project. Read FIRST after any crash/compaction.
 
-## STATUS: ACTIVE (2026-12-31) - WEB UI REWORK SHIPPED (shell-name+version header, cert-import split from sign-in, wizard-only admin creds, pool-folder create confirmation) - ALL LOCKED MILESTONES (D1-D9) DONE - 80 tests
+## STATUS: ACTIVE (2026-12-31) - POST-CERT-IMPORT LOGIN FIX SHIPPED (Connection:close on the 428 gate + doLogin auto-retry + visible network errors) v0.4.0 - ALL LOCKED MILESTONES (D1-D9) DONE - 80 tests
 
 Reopened 2026-12-29: closed the re-enroll hole found in the D9 security
 review. Daemon RUNNING again (/opt/peanut/peanutd, config
@@ -327,6 +327,27 @@ centralized management, and complete bare-metal recovery over the LAN.
   POST /api/pool/mkdir - the daemon runs as root (3c40ba4) so it can create
   anywhere. install.sh questionnaire = 1 question. Version stays 0.3.0
   (pinned; no release bump).
+
+- 2026-12-31: POST-CERT-IMPORT LOGIN FIX (user-reported: "certs get
+  installed, then they try to log in and poof") - root cause found,
+  fixed, v0.4.0. CAUSE: after the browser imports its client cert, the
+  sign-in POST rides the browser's EXISTING TLS connection - which
+  predates the cert - so the D9 cert gate sees no cert and answers 428;
+  the UI bounced back to the pairing hint. And when the failure was a
+  network-level TLS abort (e.g. a stale wrong-CA client cert), doLogin's
+  un-caught fetch rejection died SILENTLY - the "poof". FIX (3 parts):
+  (a) the 428 reply now sets Connection: close, killing the stale
+  connection - probe-verified that Go's HTTP/2 server honors
+  Connection: close too (two curl URLs in one invocation, each got its
+  own TCP connection; h1 control identical), so the fix works over h2
+  as well as h1. (b) doLogin auto-retries (max 2) on 428: the retry
+  rides a FRESH connection that presents the newly imported cert, so
+  the user's first click after import succeeds. (c) doLogin wraps the
+  fetch in try/catch - network-level failures (handshake aborts) now
+  show a visible error with recovery advice instead of dying silently.
+  TestLoginCertGate extended: the 428 must carry Connection: close.
+  80 tests green (go build/vet/test all green). Version 0.3.0 -> 0.4.0
+  (config_test pin updated in the same change). dist/ rebuilt.
 
 - (update this section in the SAME session as the work - it is the compaction handoff)
 

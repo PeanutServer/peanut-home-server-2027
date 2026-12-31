@@ -1302,6 +1302,10 @@ func (s *Server) routes() {
 		// when this Shell serves TLS: non-TLS dev/test servers have no
 		// certs at all.
 		if s.tlsEnabled() && (r.TLS == nil || len(r.TLS.PeerCertificates) == 0) {
+			// Close the connection: the browser may be riding a TLS connection
+			// opened BEFORE its client cert was imported; the next attempt then
+			// re-handshakes and presents the new cert instead of the stale one.
+			w.Header().Set("Connection", "close")
 			writeJSON(w, http.StatusPreconditionRequired, map[string]string{
 				"error": "this browser is not paired - pair it first",
 				"hint":  "enter the Shell's pairing code to download this browser's client certificate, import it, then sign in again",

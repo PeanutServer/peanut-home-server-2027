@@ -410,13 +410,28 @@ async function finishSetup(){
   }else{msg.textContent=r.body.error||"setup failed";msg.className="msg err";}
 }
 
-async function doLogin(){
-  const r=await api("/api/login",{method:"POST",headers:{"Content-Type":"application/json"},
-    body:JSON.stringify({user:$("l-user").value,password:$("l-pass").value})});
+async function doLogin(retries){
+  let r;
+  try{
+    r=await api("/api/login",{method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({user:$("l-user").value,password:$("l-pass").value})});
+  }catch(e){
+    // Network-level failure - most often a TLS handshake abort because the
+    // browser presented a stale client cert (e.g. left over from an earlier
+    // Shell install). Never fail silently: say what happened and what to do.
+    $("l-msg").textContent="the Shell's connection failed - if you reinstalled the Shell, remove the old peanut-admin certificate from your browser and reload this page";
+    $("l-msg").className="msg err";
+    return;
+  }
   if(r.body.token){token=r.body.token;localStorage.setItem("peanut-token",token);
     myRole=r.body.role||"";myUser=r.body.user||"";enterApp();}
   else if(r.code===428){
     // D9 cert gate: this Shell wants a paired browser, not a password.
+    // This login may have ridden a TLS connection opened BEFORE the browser
+    // certificate was imported; the 428 closes that connection, so retry on
+    // a fresh one that presents the new certificate. A second 428 means the
+    // browser truly isn't paired - send it to the cert screen.
+    if((retries||0)<2){await new Promise(res=>setTimeout(res,120));return doLogin((retries||0)+1);}
     $("l-msg").textContent=r.body.hint||r.body.error||"pair this browser first";
     $("l-msg").className="msg err";
     show("cert");

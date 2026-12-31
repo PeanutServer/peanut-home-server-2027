@@ -158,7 +158,7 @@ func (c *Config) normalize() *Config {
 func (c *Config) CertsDir() string { return c.DataDir + "/certs" }
 func (c *Config) MetaPath() string { return c.DataDir + "/meta.sqlite" }
 func (c *Config) WorkDir() string  { return c.DataDir + "/work" }
-func (c *Config) Version() string  { return "0.3.0" }
+func (c *Config) Version() string  { return "0.4.0" }
 
 // Build info stamped by install.sh via -ldflags -X (see its build
 // step). "unknown" when the binary was built outside a git checkout.

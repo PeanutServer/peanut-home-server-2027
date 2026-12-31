@@ -278,6 +278,16 @@ func TestLoginCertGate(t *testing.T) {
 	if !strings.Contains(body, "pair") {
 		t.Fatalf("428 body should hint at pairing: %s", body)
 	}
+	// The 428 must also CLOSE the connection: a browser whose TLS
+	// connection predates the cert import would otherwise keep riding the
+	// stale cert-less connection and never present its new certificate.
+	// (Go's HTTP/2 server honors Connection: close too - probe-verified.)
+	w := httptest.NewRecorder()
+	s.mux.ServeHTTP(w, httptest.NewRequest("POST", "/api/login",
+		strings.NewReader(`{"user":"a","password":"Longenough1x"}`)))
+	if got := w.Result().Header.Get("Connection"); got != "close" {
+		t.Fatalf("428 should close the stale connection: Connection=%q", got)
+	}
 	// The 428 is not a failed password: the rate-limit counter stays 0,
 	// so a cert'd browser can log in immediately after.
 	code, body = postCert(t, s, "POST", "/api/login", `{"user":"a","password":"Longenough1x"}`, testSelfSigned(t))
