@@ -356,10 +356,13 @@ log "selftest"
 ok=""
 TTY=0; [ -t 1 ] && TTY=1
 for i in $(seq 1 15); do
-  out=$("$BIN_DIR/peanut" health --server http://127.0.0.1:9465 2>/dev/null || true)
-  case "$out" in
-    *'"ok": true'*|*'"ok":true'*) ok=1; break ;;
-  esac
+  # Success = the health endpoint ANSWERS (exit 0 = HTTP 200). Before
+  # the web wizard runs, health legitimately reports ok:false ("setup
+  # not finished") - that is the expected state at this point, not an
+  # install failure. The selftest watches for "the daemon is up".
+  if "$BIN_DIR/peanut" health --server http://127.0.0.1:9465 >/dev/null 2>&1; then
+    ok=1; break
+  fi
   if [ "$TTY" = 1 ]; then
     stars=$(printf '%*s' $(( (i - 1) * 20 / 15 )) '' | tr ' ' '*')
     printf '\r  [%-20s] %2d/15 - the Shell is starting...' "$stars" "$i"
@@ -368,7 +371,7 @@ for i in $(seq 1 15); do
 done
 if [ -n "$ok" ]; then
   if [ "$TTY" = 1 ]; then
-    printf '\r  [%s] %2d/15 - healthy, the Shell is up\n' \
+    printf '\r  [%s] %2d/15 - the Shell is up and answering\n' \
       "$(printf '%*s' 20 '' | tr ' ' '*')" "$i"
   fi
 else
