@@ -2,6 +2,38 @@
 
 Source of truth for the project. Read FIRST after any crash/compaction.
 
+## STATUS: ACTIVE (2026-12-31) - v0.5.2 - one-click self-update - 86 tests
+
+The "Check for updates" notice used to tell the admin to run
+`git pull && sudo bash install.sh in /workspace/...` - a path that
+exists on no random server. Now the panel offers to update and the
+daemon does it: POST /api/update (admin) spawns a detached updater
+that git-pulls the tree (or downloads the release tarball when no
+repo is found), re-runs install.sh, restarts the daemon, and the
+panel polls GET /api/update/status until the phase flips to done or
+failed. The server no longer expects anyone to have a terminal.
+
+- internal/api/update.go (new): resolveRepoDir prefers the marker
+  file $BIN_DIR/repo_dir - written by install.sh - over the
+  buildDir stamp, which is untrustworthy because dist/ prebuilts are
+  built on the RELEASE machine and name that machine's path.
+  updateLauncher is an injection point so tests never run git or
+  install.sh. Marker lifecycle (none/running/done/failed) lives in
+  the config dir and survives daemon restarts.
+- install.sh: records $SRC_DIR into $BIN_DIR/repo_dir; honours
+  PEANUT_SKIP_RESTART=1 - during self-update the updater restarts
+  the daemon itself AFTER writing its result marker, because under
+  systemd a restart inside install.sh would kill the updater's own
+  cgroup before it could report.
+- The updater runs install.sh directly when root, else via sudo -n;
+  git pull is --ff-only, so a dirty tree fails loudly into the log
+  instead of merging surprises. One update at a time (409 while a
+  marker says running).
+- index.html: the update notice becomes a real button with live
+  progress (phase + log tail) instead of a command to copy.
+- Tests: TestResolveRepoDir + TestSelfUpdateEndpoint. 86 total,
+  verified via `go test -v ./... | grep -c "=== RUN"`.
+
 ## STATUS: ACTIVE (2026-12-31) - v0.5.1 - admin-panel user buttons FIXED + only-admin delete popup + password policy relaxed - 84 tests
 
 User testing found every moderation button on the Users card dead (and

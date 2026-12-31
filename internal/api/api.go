@@ -44,8 +44,13 @@ type Server struct {
 	// helperPath is the privileged helper binary (poolctl) for the
 	// root-only steps of the wizard.
 	helperPath string
-	start      time.Time
-	mux        *http.ServeMux
+	// updMu serialises POST /api/update (one update at a time);
+	// updateLauncher is the test hook that stands in for the detached
+	// updater process.
+	updateLauncher func(script string, env []string) error
+	updMu          sync.Mutex
+	start          time.Time
+	mux            *http.ServeMux
 	// mu guards sessions: login tokens (in-memory, dropped on restart —
 	// the dashboard re-logs in, which is fine on a LAN). Each session
 	// carries its user's id + role (D8) so requests can be tiered:
@@ -505,7 +510,8 @@ func (s *Server) routes() {
 
 	// GET /api/updates: compare the build's git commit against the
 	// upstream repository's latest main commit, so the admin can see
-	// at a glance whether "git pull && sudo bash install.sh" is owed.
+	// at a glance whether an update is owed. POST /api/update (in
+	// update.go) then runs the update itself - no terminal needed.
 	// Admin-gated like settings; the GitHub answer is cached for five
 	// minutes so an impatient button-mash cannot burn the
 	// unauthenticated API's 60-requests/hour rate limit.
@@ -532,6 +538,12 @@ func (s *Server) routes() {
 		updMu.Unlock()
 		writeJSON(w, http.StatusOK, body)
 	})
+
+	// POST /api/update + GET /api/update/status: the self-update
+	// itself (update.go). The panel offers the update; the daemon
+	// pulls/reinstalls/restarts and the UI polls the status marker.
+	s.mux.HandleFunc("/api/update", s.handleUpdateStart)
+	s.mux.HandleFunc("/api/update/status", s.handleUpdateStatus)
 
 	s.mux.HandleFunc("/api/settings", func(w http.ResponseWriter, r *http.Request) {
 		// GET: storage-pool + daemon settings. POST: change them

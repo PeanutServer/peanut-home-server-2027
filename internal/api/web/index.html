@@ -488,12 +488,50 @@ async function checkUpdates(){
   if(b.error){el.textContent="check failed: "+b.error;return}
   if(!b.commit_known){el.textContent="v"+b.version+" \u2014 built outside git, cannot compare upstream";el.style.color="var(--warn)";return}
   if(b.update_available){
-    el.innerHTML="update available: <b>"+esc(b.latest.commit.slice(0,7))+"</b> ("+esc(b.latest.date||"")+") \u2014 run <b>git pull &amp;&amp; sudo bash install.sh</b>"+(b.build_dir?" in "+esc(b.build_dir):"");
+    const up=esc(b.latest.commit.slice(0,7)),when=esc(b.latest.date||"");
+    el.innerHTML="update available: <b>"+up+"</b> ("+when+")";
     el.style.color="var(--warn)";
+    if(confirm("Update available: "+up+" ("+when+")\n\nUpdate now?\nThe server will restart in a moment."))startUpdate();
   }else{
     el.textContent="up to date \u2014 v"+b.version+", "+esc(b.commit);
     el.style.color="var(--ok)";
   }
+}
+async function startUpdate(){
+  const el=$("s-upd");
+  el.style.color="var(--dim)";
+  el.textContent="updating\u2026";
+  const r=await api("/api/update",{method:"POST"});
+  if(r.code!==200||!r.body.ok){
+    el.textContent="update failed: "+(r.body.error||("HTTP "+r.code));
+    el.style.color="var(--warn)";return;
+  }
+  pollUpdate();
+}
+function pollUpdate(){
+  const el=$("s-upd");
+  const t0=Date.now();
+  const tick=async()=>{
+    let r=null;
+    try{r=await api("/api/update/status")}catch(e){}
+    const b=(r&&r.body)||{};
+    if(b.phase==="done"&&b.ok){
+      el.textContent="updated to "+esc((b.commit||"").slice(0,7))+" \u2014 reloading\u2026";
+      el.style.color="var(--ok)";
+      setTimeout(()=>location.reload(),1500);
+      return;
+    }
+    if(b.phase==="done"){
+      el.textContent="update failed: "+(b.error||"unknown error")+" \u2014 see update.log next to peanut.toml";
+      el.style.color="var(--warn)";return;
+    }
+    const secs=Math.round((Date.now()-t0)/1000);
+    if(!r){el.textContent="updating\u2026 the server is restarting\u2026";}
+    else if(secs>300){el.textContent="update is taking a while \u2014 see update.log next to peanut.toml";el.style.color="var(--warn)";return;}
+    else{el.textContent="updating\u2026 ("+secs+"s)";}
+    setTimeout(tick,2500);
+  };
+  tick();
 }
 async function saveSettings(){
   const body={high_water_mark:parseFloat($("s-hwm").value),beacon:$("s-beacon").checked,

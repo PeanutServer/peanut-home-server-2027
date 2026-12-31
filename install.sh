@@ -137,6 +137,15 @@ command -v mount.cifs &>/dev/null || log "cifs-utils not installed - 'apt instal
 install -d -m 0755 "$BIN_DIR/assets"
 install -m 0644 internal/api/mascot.png "$BIN_DIR/assets/mascot.png"
 
+# Record where this tree lives so the daemon's self-update (the admin
+# panel's "update" button, POST /api/update) can find it later. The
+# buildDir stamped into the binary is NOT trustworthy for this: dist/
+# prebuilts are built on the release machine, so their stamp names that
+# machine's path, not this one.
+log "recording update source tree: $SRC_DIR"
+echo "$SRC_DIR" > "$BIN_DIR/repo_dir"
+chown $USER:$USER "$BIN_DIR/repo_dir" 2>/dev/null || true
+
 # ---------------------------------------------------------------
 # the questionnaire
 # ---------------------------------------------------------------
@@ -248,7 +257,13 @@ PrivateTmp=true
 [Install]
 WantedBy=multi-user.target
 EOF
-if [ -d /run/systemd/system ]; then
+if [ "${PEANUT_SKIP_RESTART:-0}" = "1" ] && pgrep -x peanutd >/dev/null; then
+  # Self-update (POST /api/update): everything is installed, but the
+  # restart is left to the update script, which writes its result
+  # marker first - under systemd a restart here would kill the update
+  # script's own cgroup before it could report.
+  log "PEANUT_SKIP_RESTART=1 and peanutd is running - restart left to the update script"
+elif [ -d /run/systemd/system ]; then
   systemctl daemon-reload
   # enable --now is a no-op on an already-active service: restart so a
   # re-run picks up the new unit (root) and the freshly built binaries.
