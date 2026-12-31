@@ -55,7 +55,10 @@ type Config struct {
 }
 
 func Default() *Config {
-	tls := true
+	// HTTP on the LAN is the default (v0.5.0): the cert/pairing
+	// dance was too much friction for a home appliance. tls = true in
+	// the config re-enables HTTPS + the mTLS pairing flow.
+	tls := false
 	return &Config{
 		Listen:        ":9465",
 		DataDir:       "/var/lib/peanut",
@@ -126,7 +129,7 @@ func (c *Config) normalize() *Config {
 		}
 	}
 	if c.TLS == nil {
-		t := true
+		t := false
 		c.TLS = &t
 	}
 	if c.HighWaterMark <= 0 {
@@ -158,7 +161,7 @@ func (c *Config) normalize() *Config {
 func (c *Config) CertsDir() string { return c.DataDir + "/certs" }
 func (c *Config) MetaPath() string { return c.DataDir + "/meta.sqlite" }
 func (c *Config) WorkDir() string  { return c.DataDir + "/work" }
-func (c *Config) Version() string  { return "0.4.0" }
+func (c *Config) Version() string  { return "0.5.0" }
 
 // Build info stamped by install.sh via -ldflags -X (see its build
 // step). "unknown" when the binary was built outside a git checkout.
@@ -168,4 +171,4 @@ var (
 )
 
 func (c *Config) CommitSHA() string { return buildCommit }
-func (c *Config) BuildDir()  string { return buildDir }
+func (c *Config) BuildDir() string  { return buildDir }

@@ -117,6 +117,7 @@ type statusPayload struct {
 	UptimeSecs int64      `json:"uptime_secs"`
 	Setup      bool       `json:"setup"`
 	PoolSet    bool       `json:"pool_set"`
+	TLS        bool       `json:"tls"`
 	StaleDays  int        `json:"stale_days"`
 	Store      storeStats `json:"store"`
 }
@@ -349,6 +350,7 @@ func (s *Server) routes() {
 				"admin_user": s.cfg.AdminUser,
 				"pool":       s.cfg.Pool,
 				"version":    s.cfg.Version(),
+				"tls":        s.cfg.TLS != nil && *s.cfg.TLS,
 			})
 		case http.MethodPost:
 			var req struct {
@@ -876,6 +878,7 @@ func (s *Server) routes() {
 			UptimeSecs: int64(time.Since(s.start).Seconds()),
 			Setup:      s.cfg.SetupComplete(),
 			PoolSet:    s.cfg.PoolSet(),
+			TLS:        s.cfg.TLS != nil && *s.cfg.TLS,
 			StaleDays:  store.StaleDays,
 			Store: storeStats{Objects: objects, Bytes: bytes,
 				Machines: machines, Files: files},
@@ -1612,6 +1615,21 @@ func (s *Server) Serve() error {
 		}
 		log.Printf("peanutd listening on https://%s", displayAddr(addr))
 		return srv.ListenAndServeTLS(certFile, keyFile)
+	}
+	// HTTP mode (the v0.5.0 default): the plain-HTTP address IS the
+	// dashboard - serve the same mux on redirect_addr too (the friendly
+	// :80 entry point). Best effort: a bind failure there is logged,
+	// never fatal.
+	if s.cfg.RedirectAddr != "" {
+		go func() {
+			ln, err := net.Listen("tcp", s.cfg.RedirectAddr)
+			if err != nil {
+				log.Printf("http: %s unavailable (%v) - dashboard stays on http://%s", s.cfg.RedirectAddr, err, displayAddr(addr))
+				return
+			}
+			log.Printf("http: serving %s as well (same dashboard)", s.cfg.RedirectAddr)
+			_ = (&http.Server{Handler: s.mux, ReadHeaderTimeout: 10 * time.Second}).Serve(ln)
+		}()
 	}
 	srv := &http.Server{Addr: addr, Handler: s.mux, ReadHeaderTimeout: 10 * time.Second}
 	log.Printf("peanutd listening on http://%s", displayAddr(addr))

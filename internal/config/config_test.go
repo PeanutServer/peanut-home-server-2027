@@ -11,7 +11,7 @@ func TestDefaultsWhenMissing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Listen != ":9465" || c.DataDir != "/var/lib/peanut" || *c.TLS != true || c.HighWaterMark != 0.9 {
+	if c.Listen != ":9465" || c.DataDir != "/var/lib/peanut" || *c.TLS != false || c.HighWaterMark != 0.9 {
 		t.Fatalf("bad defaults: %+v", c)
 	}
 }
@@ -33,7 +33,7 @@ func TestOverridesFromFile(t *testing.T) {
 		c.BeaconPort != 12345 {
 		t.Fatalf("bad parse: %+v", c)
 	}
-	if c.Version() != "0.4.0" {
+	if c.Version() != "0.5.0" {
 		t.Fatalf("version = %q", c.Version())
 	}
 }

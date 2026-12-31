@@ -48,6 +48,13 @@ func main() {
 
 	switch cmd {
 	case "status", "health", "machines":
+		if *server == "" || *ca == "" {
+			// The enrolled Shell (client.toml) is the source of truth:
+			// its server URL and pinned CA. The localhost default only
+			// applies to a machine that has never enrolled.
+			rs, rca, _ := resolvedServer(*server, *ca)
+			*server, *ca = rs, rca
+		}
 		if *server == "" {
 			*server = "https://127.0.0.1:9465"
 		}
@@ -260,6 +267,16 @@ func discoverShell() (serverURL, caFile string) {
 			serverURL += ":9465"
 		}
 		serverURL = "https://" + serverURL
+	}
+	// An HTTP-only Shell (the v0.5.0 default) has no CA to pin: ask the
+	// Shell which scheme it speaks, fetch/pin a CA only over TLS, and
+	// record the real scheme so client.toml stays truthful.
+	if !shellWantsTLS(serverURL) {
+		if strings.HasPrefix(serverURL, "https://") {
+			serverURL = "http://" + strings.TrimPrefix(serverURL, "https://")
+		}
+		caFile = ""
+		return serverURL, caFile
 	}
 	caBytes, err := fetchCA(serverURL)
 	if err != nil {
@@ -561,7 +578,59 @@ func newClient(server, ca string, insecure bool) *http.Client {
 		tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
 	}
 	attachClientCert(tr)
-	return &http.Client{Transport: tr, Timeout: 30 * time.Second}
+	return &http.Client{Transport: schemeFallback{tr}, Timeout: 30 * time.Second}
+}
+
+// shellWantsTLS reports whether the Shell at serverURL serves TLS. Its
+// /api/status says so ("tls"); HTTP-only Shells (the v0.5.0 default)
+// have no CA to pin, so enrollment skips the CA fetch for them.
+func shellWantsTLS(serverURL string) bool {
+	c := newClient(serverURL, "", true)
+	resp, err := c.Get(serverURL + "/api/status")
+	if err != nil {
+		return true // unreachable or unknown: assume TLS, fail loud later
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	var st struct {
+		TLS *bool `json:"tls"`
+	}
+	if json.Unmarshal(b, &st) != nil || st.TLS == nil {
+		return true
+	}
+	return *st.TLS
+}
+
+// schemeFallback retries a request against the opposite URL scheme when
+// the configured one fails at the TLS layer. A plain-HTTP Shell (the
+// v0.5.0 default) answers https:// with handshake garbage; an older
+// client.toml pinning https:// keeps working instead of failing with a
+// wall of TLS noise.
+type schemeFallback struct{ base http.RoundTripper }
+
+func (f schemeFallback) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := f.base.RoundTrip(req)
+	if err == nil || !isTLSSchemeError(err) {
+		return resp, err
+	}
+	swapped := *req.URL
+	if swapped.Scheme == "https" {
+		swapped.Scheme = "http"
+	} else {
+		swapped.Scheme = "https"
+	}
+	r2 := req.Clone(req.Context())
+	r2.URL = &swapped
+	return f.base.RoundTrip(r2)
+}
+
+func isTLSSchemeError(err error) bool {
+	s := err.Error()
+	return strings.Contains(s, "first record does not look like") ||
+		strings.Contains(s, "TLS handshake") ||
+		strings.Contains(s, "gave HTTP response to HTTPS client") ||
+		strings.Contains(s, "bad record MAC") ||
+		strings.Contains(s, "record overflow")
 }
 
 // attachClientCert wires this nut's client cert (client.crt +

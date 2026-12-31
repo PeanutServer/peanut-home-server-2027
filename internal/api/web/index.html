@@ -267,7 +267,7 @@
           <label style="display:inline;margin:0"><input type="checkbox" id="s-beacon"> broadcast presence (UDP 9466)</label>
         </span>
         <span class="k">Beacon port</span><input type="number" id="s-bport" min="1" max="65535" style="max-width:120px">
-        <span class="k">Browser pairing</span><span>
+        <span class="k" id="s-pair-k">Browser pairing</span><span id="s-pair-v">
           <span id="s-paircode" style="font-family:ui-monospace,monospace">–</span>
           <button class="ghost" style="margin:0 0 0 10px;padding:3px 10px;font-size:13px" onclick="showPairCode()">Show</button>
           <button class="ghost" style="margin:0 0 0 6px;padding:3px 10px;font-size:13px" onclick="regenPairCode()">New code</button>
@@ -290,6 +290,7 @@
 const $=id=>document.getElementById(id);
 let token=localStorage.getItem("peanut-token")||"";
 let myRole="",myUser=""; // D8: the signed-in account's role gates the UI
+let tlsMode=true; // v0.5.0: HTTP Shells report tls=false - pairing UI stays dormant
 let staleDays=30;
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const GB=n=>(n/1073741824).toFixed(1)+" GB";
@@ -396,7 +397,7 @@ async function finishSetup(){
   if(!await ensurePoolDir(body.pool,msg))return;
   const r=await api("/api/setup",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
   if(r.body.ok){
-    if(r.body.pairing_code){
+    if(r.body.pairing_code&&tlsMode){
       // D9: hand the admin the pairing code once — the sign-in screen
       // asks for it the first time this browser tries to log in.
       $("setup-code").textContent=r.body.pairing_code;
@@ -640,6 +641,11 @@ async function boot(){
   const r=await api("/api/setup");
   if(r.code!==200){$("hdr-sub").textContent="Shell not responding";return}
   const u=r.body;
+  tlsMode=u.tls!==false;
+  if(!tlsMode){ // HTTP Shell: browser pairing (client certs) is dormant
+    const pk=document.getElementById("s-pair-k"),pv=document.getElementById("s-pair-v");
+    if(pk)pk.style.display="none";if(pv)pv.style.display="none";
+  }
   $("hdr-shell").textContent=(u.shell_name||"Peanut Shell")+" Back up and Restore Server";
   $("hdr-sub").textContent=u.version?"v"+u.version:"";
   if(!u.complete){

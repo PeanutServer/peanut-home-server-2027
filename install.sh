@@ -120,12 +120,12 @@ install -m 0755 "$BIN_DIR/peanut.tmp"  "$BIN_DIR/peanut"
 install -m 0755 "$BIN_DIR/poolctl.tmp" "$BIN_DIR/poolctl"
 install -m 0755 "$BIN_DIR/peanut" /usr/local/bin/peanut
 rm -f "$BIN_DIR/peanutd.tmp" "$BIN_DIR/peanut.tmp" "$BIN_DIR/poolctl.tmp"
-# The plain-HTTP redirect (:80 -> https://:9465) binds a privileged port
-# while the daemon runs as the unprivileged $USER - grant the capability
-# on the binary. Best effort: on filesystems without xattr support the
-# daemon logs it and keeps serving the dashboard on :9465 regardless.
+# The plain-HTTP listener (:80) binds a privileged port - grant the
+# capability on the binary so it can bind even unprivileged. Best
+# effort: on filesystems without xattr support the daemon logs it and
+# keeps serving the dashboard on :9465 regardless.
 setcap 'cap_net_bind_service=+ep' "$BIN_DIR/peanutd" 2>/dev/null \
-  || log "setcap unavailable - http://<server> won't redirect (dashboard: https://<server>:9465)"
+  || log "setcap unavailable - http://<server> (port 80) won't bind (dashboard: http://<server>:9465)"
 # the daemon (user $USER) may invoke the privileged helper without a
 # password - it is the wizard's root-only step (map a network drive)
 cat > /etc/sudoers.d/peanut <<EOF
@@ -205,7 +205,7 @@ hostname = "$(hostname)"
 shell_name = "$SHELL_NAME"
 admin_user = "$ADMIN_USER"
 admin_hash = "$ADMIN_HASH"
-tls = true
+tls = false
 high_water_mark = 0.9
 beacon = true
 EOF
@@ -320,15 +320,15 @@ else
 fi
 
 log "selftest"
-# The Shell can take a few seconds to answer its first health check (on a
-# fresh box the self-signed CA generation alone takes a moment). While we
+# The Shell can take a few seconds to answer its first health check. While
+# we
 # wait, show a visible progress bar - stars advancing across the screen -
 # so the pause reads as "working", not "stuck". TTY-only: pipes and log
 # files stay clean.
 ok=""
 TTY=0; [ -t 1 ] && TTY=1
 for i in $(seq 1 15); do
-  out=$("$BIN_DIR/peanut" health --server https://127.0.0.1:9465 --insecure 2>/dev/null || true)
+  out=$("$BIN_DIR/peanut" health --server http://127.0.0.1:9465 2>/dev/null || true)
   case "$out" in
     *'"ok": true'*|*'"ok":true'*) ok=1; break ;;
   esac
@@ -391,14 +391,17 @@ echo "  Login      : you will set it on first sign-in (web wizard)"
 echo
 echo "  TO BEGIN SETUP, open this address in a browser on your network:"
 echo
-echo "      https://$IP:9465"
+URL="http://$IP:9465"
+if "$BIN_DIR/peanut" health --server "http://$IP" 2>/dev/null | grep -q '"ok"'; then
+  URL="http://$IP"
+fi
+echo "      $URL"
 echo
-echo "  - Your browser will warn about the self-signed certificate;"
-echo "    that is expected - choose Advanced/Continue to proceed."
+echo "  - No certificate warnings - the Shell speaks plain HTTP on"
+echo "    your LAN. Sign in with the login you just created."
 echo "  - The web wizard then asks for your admin login + password"
 echo "    and where backups live (the storage pool), and finishes"
 echo "    the setup for you."
-echo "  - Typing http://$IP also works - it redirects to the dashboard."
 echo
 echo "  Add a nut: on any machine, run  peanut enroll"
 echo

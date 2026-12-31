@@ -2,6 +2,22 @@
 
 Source of truth for the project. Read FIRST after any crash/compaction.
 
+## STATUS: ACTIVE (2026-12-31) - HTTP BY DEFAULT SHIPPED v0.5.0 - CERTS NOW OPT-IN
+
+The cert-install UX was too unfriendly for a LAN appliance, so tls now
+defaults to FALSE: peanutd serves plain HTTP on listen (:9465) and on the
+friendly port (:80) - no cert warnings, no cert import, no pairing gate.
+Setup wizard, login, enroll, backup and the dashboard were all verified
+over plain HTTP live (22/22 checks, /opt/data/cache/scratch/v5test.sh).
+tls = true in peanut.toml re-enables the old HTTPS + pairing-code flow
+unchanged (regression-tested: https health, :80 redirect, tls:true flag).
+CLI compat: https:// URLs still work via scheme fallback (stale client.toml
+from a TLS-era shell), and status/health/machines now resolve the enrolled
+Shell from client.toml instead of hardcoding 127.0.0.1:9465.
+Deployed 2026-12-31: new binaries + /etc/peanut/peanut.toml (tls = false,
+backup at peanut.toml.bak-preHTTP) live under s6; health ok on :9465 and
+:80; version 0.5.0 reported by /api/status.
+
 ## STATUS: ACTIVE (2026-12-31) - POST-CERT-IMPORT LOGIN FIX SHIPPED (Connection:close on the 428 gate + doLogin auto-retry + visible network errors) v0.4.0 - ALL LOCKED MILESTONES (D1-D9) DONE - 80 tests
 
 Reopened 2026-12-29: closed the re-enroll hole found in the D9 security

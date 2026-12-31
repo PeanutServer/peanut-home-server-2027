@@ -94,7 +94,10 @@ func main() {
 	// TLS dashboard so typing the server address works. Best effort -
 	// binding :80 as an unprivileged user needs capability help (the
 	// installer grants it); a failure here is logged, never fatal.
-	if cfg.RedirectAddr != "" {
+	// The redirect only makes sense while the dashboard speaks TLS: in
+	// HTTP mode (the default) Serve() serves redirect_addr directly.
+	tlsOn := cfg.TLS != nil && *cfg.TLS
+	if cfg.RedirectAddr != "" && tlsOn {
 		go func() {
 			ln, err := net.Listen("tcp", cfg.RedirectAddr)
 			if err != nil {
