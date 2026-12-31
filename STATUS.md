@@ -582,6 +582,23 @@ centralized management, and complete bare-metal recovery over the LAN.
   to run, or an unstamped-build warning. updateAvailable() is a pure
   prefix comparison (unit-tested); the endpoint is tested against a
   stubbed GitHub.
+- 2026-12-31: FRESH-BOX INSTALLER FIX (6c1287e, pushed): install.sh
+  copied the binaries into /opt/peanut BEFORE creating the directory -
+  a fresh box (no /opt/peanut) died with ENOENT; the dev box already
+  had the dir, which is why every end-to-end run masked it. Fix:
+  install -d -m 0755 "$BIN_DIR" before the prebuilt/source branch.
+  Verified by simulating the exact failing sequence into an empty dir.
+- 2026-12-31: "peanutd listening on https://localhost:9465" FIXED
+  (4511577 + fdaa25f, pushed): the daemon binds a catch-all (":9465")
+  but displayAddr hard-coded "localhost:9465". It now resolves a
+  catch-all bind to the primary IPv4 - the default-route source
+  address, the same answer install.sh's banner gets from
+  "ip -4 route get 1.1.1.1" - falling back to the first LAN IPv4 and
+  then localhost. Explicit binds (127.0.0.1:9090 etc.) untouched.
+  Verified by live run: a 172.20.0.3 box now logs "peanutd listening
+  on https://172.20.0.3:9465". dist/ rebuilt for BOTH arches in the
+  same push (the prebuilts had been stale since 97f765c - they were
+  also missing the b56d101 web changes).
 
 ## Files
 
