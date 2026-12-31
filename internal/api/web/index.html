@@ -303,7 +303,10 @@ const daysAgo=ts=>{if(!ts)return"never";const d=Math.floor((Date.now()/1000-ts)/
 async function api(path,opts){
   const h=Object.assign({},opts&&opts.headers);
   if(token)h["Authorization"]="Bearer "+token;
-  const r=await fetch(path,Object.assign({headers:h},opts||{}));
+  // opts.headers must NOT clobber the merged headers: Object.assign
+  // would replace h wholesale and drop the Bearer token on every
+  // call that passes explicit headers (Content-Type and friends).
+  const r=await fetch(path,Object.assign({},opts||{},{headers:h}));
   let body={};
   try{body=await r.json()}catch(e){}
   return{code:r.status,body};
