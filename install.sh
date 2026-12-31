@@ -178,10 +178,10 @@ if [ "$YES" = "0" ] && [ -t 0 ]; then
   echo " Peanut Home Server 2027 - Shell setup"
   echo "=============================================================="
   echo
-  echo "A Shell is this server: it is where all of your backups are held"
-  echo "and where administration takes place. Each backed-up machine is a"
-  echo "nut - later, on that machine you run 'peanut enroll', name the nut,"
-  echo "and it joins this Shell."
+  echo "The Peanut Server works with a shell - this central server, and"
+  echo "nuts - the clients that are backed up safely inside. You'll"
+  echo "configure the nuts later, but after this install finishes you'll"
+  echo "be able to configure the Shell via a nifty web page."
   echo
   read -r -p "What would you like to call this Shell, where all of your backups are held, and administration takes place? [$SHELL_NAME] " ans
   [ -n "$ans" ] && SHELL_NAME="$ans"
