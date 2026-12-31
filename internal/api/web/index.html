@@ -52,6 +52,13 @@
   .pill.new{background:#d9eaf9;color:#2a6ba6}
   .kv{display:grid;grid-template-columns:170px 1fr;gap:6px 14px;font-size:14px}
   .kv .k{color:var(--dim)}
+  /* Overview: used-vs-free capacity bar for the backup drive */
+  .capbar{display:block;position:relative;height:10px;border-radius:999px;
+    background:var(--panel2);border:1px solid var(--line);margin-top:6px;overflow:hidden}
+  .capbar .fill{display:block;height:100%;background:var(--pea);transition:width .4s ease}
+  .capbar .fill.warn{background:#d99e2b}
+  .capbar .fill.crit{background:var(--bad)}
+  .capbar .hwm{position:absolute;top:0;bottom:0;width:2px;background:var(--ink);opacity:.45}
   .warn{color:var(--bad);font-size:14px}
   .browse{display:flex;gap:8px;align-items:center;margin-top:8px}
   .browse input{flex:1}
@@ -225,7 +232,8 @@
         <span class="k">Version</span><span id="o-version">–</span>
         <span class="k">Storage pool</span><span id="o-pool">–</span>
         <span class="k">Pool filesystem</span><span id="o-fs">–</span>
-        <span class="k">Capacity</span><span id="o-cap">–</span>
+        <span class="k">Capacity</span><span><span id="o-cap">–</span>
+          <span class="capbar hidden" id="o-capbar" title=""><span class="fill" id="o-capfill"></span><span class="hwm hidden" id="o-caphwm"></span></span></span>
         <span class="k">Backed up</span><span id="o-data">–</span>
         <span class="k">Machines</span><span id="o-machines">–</span>
       </div>
@@ -651,7 +659,25 @@ async function loadOverview(){
     const used=h.disk_total-h.disk_free;
     const pct=Math.round(used/h.disk_total*100);
     $("o-cap").textContent=GB(h.disk_free)+" free of "+GB(h.disk_total)+" ("+pct+"%)";
-  }else $("o-cap").textContent="–";
+    // Capacity bar: fill = used share of the backup drive; the tick
+    // marks the high water mark where the Shell starts warning.
+    // Green below, amber within 10 points of the mark, red at/above.
+    const ratio=Math.min(1,Math.max(0,used/h.disk_total));
+    const hwm=Number(h.high_water_mark)||0.9;
+    const fill=$("o-capfill");
+    fill.style.width=(ratio*100).toFixed(1)+"%";
+    fill.className="fill"+(ratio>=hwm?" crit":(ratio>=hwm-0.1?" warn":""));
+    const tick=$("o-caphwm");
+    tick.classList.remove("hidden");
+    tick.style.left="calc("+(hwm*100).toFixed(1)+"% - 1px)";
+    tick.title="high water mark: "+Math.round(hwm*100)+"%";
+    const bar=$("o-capbar");
+    bar.classList.remove("hidden");
+    bar.title=GB(used)+" used of "+GB(h.disk_total)+" ("+pct+"%) - the Shell warns at "+Math.round(hwm*100)+"%";
+  }else{
+    $("o-cap").textContent="–";
+    $("o-capbar").classList.add("hidden");
+  }
   $("o-data").textContent=GB(s.store.bytes)+" in "+s.store.objects+" objects, "+s.store.files+" files";
   $("o-machines").textContent=s.store.machines+" registered";
   const al=[];
