@@ -5,9 +5,18 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/BurntSushi/toml"
 )
+
+// max64 returns the larger of a and b.
+func max64(a, b int64) int64 {
+	if a > b {
+		return a
+	}
+	return b
+}
 
 // Config is the Peanut server configuration (/etc/peanut/peanut.toml).
 type Config struct {
@@ -38,7 +47,15 @@ type Config struct {
 	// mapped network drive). Pre-wizard configs (the pool used to be
 	// data_dir) are migrated in normalize: an existing <data_dir>/store
 	// is adopted as the pool.
+	//
+	// Pool is legacy: PoolDrives below is the source of truth and Pool
+	// mirrors its first drive (normalize/SetPoolDrives keep them in
+	// sync).
 	Pool string `toml:"pool"`
+	// PoolDrives is the storage pool as a list of drives, each with a
+	// space limit for backups (LimitGB 0 = MAX: use the whole drive).
+	// Migrated from the legacy Pool field in normalize.
+	PoolDrives []PoolDrive `toml:"pool_drive"`
 	// HelperPath is the privileged helper binary (poolctl) the wizard
 	// invokes for root-only ops (mapping a network drive, prepping a
 	// pool). The daemon runs it through a NOPASSWD sudoers entry.
@@ -72,8 +89,27 @@ func Default() *Config {
 	}
 }
 
+// PoolDrive is one drive of the storage pool: a path (usually a mount
+// point) plus how much of it peanut may use for backups. LimitGB 0 =
+// MAX: use the entire drive.
+type PoolDrive struct {
+	Path    string `toml:"path"`
+	LimitGB int64  `toml:"limit_gb"`
+}
+
 // PoolSet reports whether a storage pool is configured.
-func (c *Config) PoolSet() bool { return c.Pool != "" }
+func (c *Config) PoolSet() bool { return len(c.PoolDrives) > 0 }
+
+// SetPoolDrives replaces the pool's drives (Settings drive management,
+// the setup wizard). Pool mirrors the first drive for legacy readers.
+func (c *Config) SetPoolDrives(drives []PoolDrive) {
+	c.PoolDrives = drives
+	if len(drives) > 0 {
+		c.Pool = drives[0].Path
+	} else {
+		c.Pool = ""
+	}
+}
 
 // SetupComplete reports whether the web wizard has finished: an admin
 // login exists and a storage pool is set.
@@ -149,6 +185,25 @@ func (c *Config) normalize() *Config {
 			c.Pool = c.DataDir
 		}
 	}
+	// Multi-drive migration: a single legacy pool becomes a one-drive
+	// pool (MAX limit); PoolDrives is the source of truth from here on.
+	// Entries with no path are dropped.
+	drives := make([]PoolDrive, 0, len(c.PoolDrives))
+	for _, d := range c.PoolDrives {
+		if strings.TrimSpace(d.Path) != "" {
+			d.LimitGB = max64(0, d.LimitGB)
+			drives = append(drives, d)
+		}
+	}
+	if len(drives) == 0 && c.Pool != "" {
+		drives = []PoolDrive{{Path: c.Pool}}
+	}
+	c.PoolDrives = drives
+	if len(drives) > 0 {
+		c.Pool = drives[0].Path
+	} else {
+		c.Pool = ""
+	}
 	if c.HelperPath == "" {
 		c.HelperPath = d.HelperPath
 	}
@@ -161,7 +216,7 @@ func (c *Config) normalize() *Config {
 func (c *Config) CertsDir() string { return c.DataDir + "/certs" }
 func (c *Config) MetaPath() string { return c.DataDir + "/meta.sqlite" }
 func (c *Config) WorkDir() string  { return c.DataDir + "/work" }
-func (c *Config) Version() string  { return "0.5.2" }
+func (c *Config) Version() string  { return "0.5.3" }
 
 // Build info stamped by install.sh via -ldflags -X (see its build
 // step). "unknown" when the binary was built outside a git checkout.

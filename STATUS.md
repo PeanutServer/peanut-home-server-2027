@@ -2,6 +2,48 @@
 
 Source of truth for the project. Read FIRST after any crash/compaction.
 
+## STATUS: ACTIVE (2026-12-31) - v0.5.3 - storage pool drive limits - 95 tests
+
+The storage pool is now a LIST of drives, each with its own GB limit or
+MAX (whole drive). Backups spread across every drive (least-used-first)
+instead of filling one at a time, so a household can pool a boot drive,
+a data drive and a USB share under one pool. When every drive is at its
+limit, new backups are refused with a clear error (PUT -> 503) and the
+overview raises a "storage pool full" alert.
+
+- internal/store: Store holds an ordered drive list (path + LimitGB);
+  objects record which drive holds them (index column `drive`, added by
+  migration with a backfill for legacy single-pool stores - old objects
+  are attributed to the first pool drive and stay reachable). Put
+  spreads across drives by least-used; a drive's effective capacity is
+  min(limit, filesystem size); ErrPoolFull when nothing has room.
+  SetDrives/DriveStats manage + report the pool; GC deletes an
+  orphan's file from the drive the index recorded. Removing a drive
+  from the pool keeps its objects on disk; re-adding the path brings
+  them back.
+- internal/config: `pool_drive` array ({path, limit_gb}); the legacy
+  single `pool` string migrates to one MAX drive. Config saves keep
+  both representations in sync.
+- internal/api: /api/settings GET returns per-drive stats (usage,
+  limit, fs free/total, online); POST accepts a `drives` array
+  (validated: directories exist, no duplicates, non-negative limits,
+  >=1 drive). /api/health reports pool_used_bytes /
+  pool_capacity_bytes / drives, warns per drive near/at its limit, and
+  alerts when the pool is full or every drive is at its limit. The
+  high-water alert now measures against POOL capacity, not one
+  filesystem.
+- web UI: overview capacity bar is pool-level (peanut's bytes vs the
+  pool's allowed space) with a per-drive tooltip, falling back to the
+  filesystem bar pre-setup; Settings gained drive management - add a
+  drive by path, set a GB limit or leave blank for MAX, remove drives
+  (objects on a removed drive stay on disk).
+- Tests: TestMultiDriveSpread, TestDriveLimitRefuses, TestGCDrives,
+  TestLegacyBackfill, TestSetDrivesRemovalKeepsObjects,
+  TestPoolDrivesMigration. 95 total, verified via
+  `go test -v ./... | grep -c "=== RUN"`. E2E on a scratch shell:
+  30 PUTs spread across two drives, limits persist to the config
+  file, a full drive spills to the next, both full -> 503 + alert.
+
 ## STATUS: ACTIVE (2026-12-31) - v0.5.2 - one-click self-update - 89 tests
 
 The "Check for updates" notice used to tell the admin to run

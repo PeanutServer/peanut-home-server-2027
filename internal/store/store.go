@@ -4,14 +4,17 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/peanut-hs/peanut/internal/crypto"
@@ -40,11 +43,24 @@ const (
 // ErrNoPool: Put while the pool is BLANK (fresh install, wizard pending).
 var ErrNoPool = errors.New("storage pool not set yet - finish setup in the web UI")
 
+// ErrPoolFull: Put while every drive in the pool is at its limit - the
+// backup is refused (nothing is silently dropped) and the dashboard
+// raises the storage alert. Raise a drive's limit or add a drive in
+// Settings to keep backing up.
+var ErrPoolFull = errors.New("storage pool full: every drive is at its limit - raise a limit or add a drive in Settings")
+
+// Drive is one drive of the storage pool: objects live under
+// <Path>/store and LimitGB caps how much of the drive peanut may use
+// for backups (0 = MAX: the whole drive).
+type Drive struct {
+	Path    string
+	LimitGB int64
+}
+
 type Store struct {
 	db          *sql.DB
-	home        string // index + scratch (always local: <data_dir>)
-	root        string // objects: <pool>/store (or <home>/store pre-split)
-	poolSet     bool
+	home        string  // index + scratch (always local: <data_dir>)
+	drives      []Drive // the pool: objects are spread across drives
 	fs          fsinfo.Info
 	journalMode string
 	key         []byte // master key for at-rest object encryption (D9)
@@ -56,12 +72,23 @@ func Open(dataDir string) (*Store, error) {
 	return OpenWith(dataDir, dataDir, "")
 }
 
-// OpenWith opens the index under home and the object store under pool
-// ("storage pool": a local folder, a mapped network drive, USB, a VM
-// shared folder). pool == "" means BLANK: the index works and Put
-// returns ErrNoPool until SetPool (the web wizard). journalOverride:
-// "" = auto-detect.
+// OpenWith opens the index under home and the object store under a
+// single pool drive (MAX limit). pool == "" means BLANK: the index
+// works and Put returns ErrNoPool until SetDrives (the web wizard).
+// journalOverride: "" = auto-detect.
 func OpenWith(home, pool, journalOverride string) (*Store, error) {
+	var drives []Drive
+	if pool != "" {
+		drives = []Drive{{Path: pool}}
+	}
+	return OpenWithDrives(home, drives, journalOverride)
+}
+
+// OpenWithDrives opens the index under home and the object store across
+// the pool's drives (spread placement with per-drive limits). drives ==
+// nil means BLANK: the index works and Put returns ErrNoPool until
+// SetDrives (the web wizard). journalOverride: "" = auto-detect.
+func OpenWithDrives(home string, drives []Drive, journalOverride string) (*Store, error) {
 	homeAbs, err := filepath.Abs(home)
 	if err != nil {
 		return nil, err
@@ -69,25 +96,22 @@ func OpenWith(home, pool, journalOverride string) (*Store, error) {
 	if err := os.MkdirAll(filepath.Join(homeAbs, "work"), 0o755); err != nil {
 		return nil, err
 	}
-	s := &Store{home: homeAbs}
+	for i := range drives {
+		abs, err := filepath.Abs(drives[i].Path)
+		if err != nil {
+			return nil, err
+		}
+		drives[i].Path = abs
+		if err := os.MkdirAll(driveRoot(abs), 0o755); err != nil {
+			return nil, err
+		}
+	}
+	s := &Store{home: homeAbs, drives: drives}
 	key, err := crypto.LoadOrCreate(filepath.Join(homeAbs, "master.key"))
 	if err != nil {
 		return nil, err
 	}
 	s.key = key
-	if pool != "" {
-		poolAbs, err := filepath.Abs(pool)
-		if err != nil {
-			return nil, err
-		}
-		if err := os.MkdirAll(filepath.Join(poolAbs, "store"), 0o755); err != nil {
-			return nil, err
-		}
-		s.root = filepath.Join(poolAbs, "store")
-		s.poolSet = true
-	} else {
-		s.root = filepath.Join(homeAbs, "store")
-	}
 	db, err := sql.Open("sqlite", filepath.Join(homeAbs, "meta.sqlite"))
 	if err != nil {
 		return nil, err
@@ -102,6 +126,14 @@ func OpenWith(home, pool, journalOverride string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	// Legacy objects (single-pool layout, no drive recorded) live on
+	// the first pool drive - that is where they were written.
+	if len(drives) > 0 {
+		if _, err := s.db.Exec(`UPDATE objects SET drive=? WHERE drive=''`, drives[0].Path); err != nil {
+			db.Close()
+			return nil, err
+		}
+	}
 	// The index journal follows the HOME filesystem (where meta.sqlite
 	// lives); FS() reports the POOL filesystem (where backups live).
 	homeFS, _ := fsinfo.Detect(homeAbs)
@@ -113,30 +145,60 @@ func OpenWith(home, pool, journalOverride string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	s.fs, _ = fsinfo.Detect(s.root)
+	s.fs, _ = fsinfo.Detect(s.root())
 	s.db = db
 	s.journalMode = mode
 	return s, nil
 }
 
-// SetPool points the object store at pool (the wizard, or the dashboard's
-// "change pool" setting). The index stays in home.
+// SetPool points the object store at a single pool drive (MAX limit;
+// the wizard, or the dashboard's "change pool" setting). The index
+// stays in home.
 func (s *Store) SetPool(pool string) error {
-	poolAbs, err := filepath.Abs(pool)
-	if err != nil {
-		return err
+	return s.SetDrives([]Drive{{Path: pool}})
+}
+
+// SetDrives replaces the pool's drives (Settings drive management).
+// Objects keep the drive recorded for them in the index; objects on a
+// drive removed here stay on disk and become reachable again when the
+// same path is added back. The index always stays in home.
+func (s *Store) SetDrives(drives []Drive) error {
+	for i := range drives {
+		abs, err := filepath.Abs(drives[i].Path)
+		if err != nil {
+			return err
+		}
+		drives[i].Path = abs
+		if err := os.MkdirAll(driveRoot(abs), 0o755); err != nil {
+			return err
+		}
 	}
-	if err := os.MkdirAll(filepath.Join(poolAbs, "store"), 0o755); err != nil {
-		return err
-	}
-	s.root = filepath.Join(poolAbs, "store")
-	s.poolSet = true
-	s.fs, _ = fsinfo.Detect(s.root)
+	s.drives = drives
+	s.fs, _ = fsinfo.Detect(s.root())
 	return nil
 }
 
-// PoolSet reports whether a storage pool is configured.
-func (s *Store) PoolSet() bool { return s.poolSet }
+// PoolSet reports whether the pool has at least one drive.
+func (s *Store) PoolSet() bool { return len(s.drives) > 0 }
+
+// Drives returns a copy of the pool's drives.
+func (s *Store) Drives() []Drive {
+	out := make([]Drive, len(s.drives))
+	copy(out, s.drives)
+	return out
+}
+
+// driveRoot is where a drive's objects live.
+func driveRoot(path string) string { return filepath.Join(path, "store") }
+
+// root is the first drive's object root, or the home fallback before a
+// pool is set. Used for filesystem detection and legacy paths.
+func (s *Store) root() string {
+	if len(s.drives) > 0 {
+		return driveRoot(s.drives[0].Path)
+	}
+	return filepath.Join(s.home, "store")
+}
 
 // FS reports the detected underlying filesystem of the storage pool and
 // the SQLite journal mode in use (storage independence, D6: the store is
@@ -211,6 +273,31 @@ func (s *Store) migrateSchema() error {
 			return err
 		}
 	}
+	// objects.drive records which pool drive holds each object (the
+	// multi-drive pool). Pre-multi-drive indexes lack the column.
+	orows, err := s.db.Query(`PRAGMA table_info(objects)`)
+	if err != nil {
+		return err
+	}
+	hasDrive := false
+	for orows.Next() {
+		var cid, notnull, pk int
+		var name, ctype string
+		var dflt sql.NullString
+		if err := orows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+			orows.Close()
+			return err
+		}
+		if name == "drive" {
+			hasDrive = true
+		}
+	}
+	orows.Close()
+	if !hasDrive {
+		if _, err := s.db.Exec(`ALTER TABLE objects ADD COLUMN drive TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -218,7 +305,8 @@ var schema = `
 CREATE TABLE IF NOT EXISTS objects (
   id      TEXT PRIMARY KEY,
   size    INTEGER NOT NULL,
-  created INTEGER NOT NULL
+  created INTEGER NOT NULL,
+  drive   TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS users (
   id       TEXT PRIMARY KEY,
@@ -263,16 +351,23 @@ func ID(data []byte) string {
 
 // Put stores the blob, returning its content id. Identical content from
 // any machine resolves to the same id and a single on-disk copy (global
-// dedup). A BLANK pool (fresh install) rejects new data with ErrNoPool.
+// dedup). A BLANK pool (fresh install) rejects new data with ErrNoPool;
+// a pool where every drive is at its limit rejects with ErrPoolFull.
+// The object is placed on one drive of the pool (spread placement,
+// per-drive limits); the index records which drive holds it.
 func (s *Store) Put(data []byte) (string, error) {
 	id := ID(data)
-	p := objectPath(s.root, id)
-	if _, err := os.Stat(p); err == nil {
+	if _, ok := s.findObject(id); ok {
 		return id, nil // already present: dedup hit
 	}
-	if !s.poolSet {
+	if !s.PoolSet() {
 		return "", ErrNoPool
 	}
+	d, err := s.placeDrive(id, int64(len(data)))
+	if err != nil {
+		return "", err
+	}
+	p := objectPath(driveRoot(d.Path), id)
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		return "", err
 	}
@@ -288,24 +383,145 @@ func (s *Store) Put(data []byte) (string, error) {
 		os.Remove(tmp)
 		return "", err
 	}
-	_, err = s.db.Exec(`INSERT OR IGNORE INTO objects(id, size, created) VALUES(?,?,?)`,
-		id, len(data), time.Now().Unix())
+	_, err = s.db.Exec(`INSERT OR IGNORE INTO objects(id, size, created, drive) VALUES(?,?,?,?)`,
+		id, len(data), time.Now().Unix(), d.Path)
 	return id, err
 }
 
-// Get returns the blob for id.
+// placeDrive picks the drive for a new object. Drives are ordered by a
+// hash of the object id, so content spreads across the pool instead of
+// filling one drive at a time (the same content always aims at the
+// same drive); the first drive in that order with room takes it.
+func (s *Store) placeDrive(id string, size int64) (Drive, error) {
+	type cand struct {
+		d Drive
+		h uint64
+	}
+	cands := make([]cand, 0, len(s.drives))
+	for _, d := range s.drives {
+		sum := sha256.Sum256([]byte(id + "\x00" + d.Path))
+		cands = append(cands, cand{d, binary.BigEndian.Uint64(sum[:8])})
+	}
+	sort.Slice(cands, func(i, j int) bool { return cands[i].h < cands[j].h })
+	for _, c := range cands {
+		room, err := s.driveHasRoom(c.d, size)
+		if err != nil {
+			return Drive{}, err
+		}
+		if room {
+			return c.d, nil
+		}
+	}
+	return Drive{}, ErrPoolFull
+}
+
+// driveHasRoom reports whether a drive can take size more bytes: within
+// its limit (when set) and with physical free space to spare.
+func (s *Store) driveHasRoom(d Drive, size int64) (bool, error) {
+	if d.LimitGB > 0 {
+		used, err := s.driveUsed(d.Path)
+		if err != nil {
+			return false, err
+		}
+		if used+size > d.LimitGB<<30 {
+			return false, nil
+		}
+	}
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(d.Path, &st); err == nil {
+		if int64(st.Bavail)*int64(st.Bsize) <= size {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// driveUsed is the bytes of peanut objects recorded on a drive.
+func (s *Store) driveUsed(path string) (int64, error) {
+	var n int64
+	err := s.db.QueryRow(`SELECT COALESCE(SUM(size),0) FROM objects WHERE drive=?`, path).Scan(&n)
+	return n, err
+}
+
+// DriveStat is one pool drive's status: what peanut holds on it, its
+// limit, and the filesystem's physical free/total. Online=false when
+// the drive is not currently mounted/visible.
+type DriveStat struct {
+	Path      string `json:"path"`
+	LimitGB   int64  `json:"limit_gb"`
+	UsedBytes int64  `json:"used_bytes"`
+	FSFree    int64  `json:"fs_free"`
+	FSTotal   int64  `json:"fs_total"`
+	Online    bool   `json:"online"`
+}
+
+// DriveStats reports every pool drive with its usage and filesystem
+// status (the dashboard's drive list and capacity bar).
+func (s *Store) DriveStats() []DriveStat {
+	out := make([]DriveStat, 0, len(s.drives))
+	for _, d := range s.drives {
+		st := DriveStat{Path: d.Path, LimitGB: d.LimitGB}
+		st.UsedBytes, _ = s.driveUsed(d.Path)
+		var sys syscall.Statfs_t
+		if err := syscall.Statfs(d.Path, &sys); err == nil {
+			st.FSFree = int64(sys.Bavail) * int64(sys.Bsize)
+			st.FSTotal = int64(sys.Blocks) * int64(sys.Bsize)
+			st.Online = true
+		}
+		out = append(out, st)
+	}
+	return out
+}
+
+// Get returns the blob for id, on whichever pool drive holds it.
 func (s *Store) Get(id string) ([]byte, error) {
-	raw, err := os.ReadFile(objectPath(s.root, id))
+	root, ok := s.findObject(id)
+	if !ok {
+		return nil, fmt.Errorf("object %s: %w", id, os.ErrNotExist)
+	}
+	raw, err := os.ReadFile(objectPath(root, id))
 	if err != nil {
 		return nil, err
 	}
 	return crypto.Decrypt(raw, s.key)
 }
 
-// Has reports whether the object exists on disk.
+// Has reports whether the object exists on disk (on any pool drive).
 func (s *Store) Has(id string) bool {
-	_, err := os.Stat(objectPath(s.root, id))
-	return err == nil
+	_, ok := s.findObject(id)
+	return ok
+}
+
+// findObject locates the drive root holding the object: the drive the
+// index recorded first, then the rest of the pool (an object whose
+// recorded drive went away is still found while that drive is back).
+func (s *Store) findObject(id string) (string, bool) {
+	recorded := ""
+	s.db.QueryRow(`SELECT COALESCE(drive,'') FROM objects WHERE id=?`, id).Scan(&recorded)
+	for _, root := range s.objectRoots(recorded) {
+		if _, err := os.Stat(objectPath(root, id)); err == nil {
+			return root, true
+		}
+	}
+	return "", false
+}
+
+// objectRoots lists the pool's drive roots, the recorded drive (if
+// any) first.
+func (s *Store) objectRoots(recorded string) []string {
+	out := make([]string, 0, len(s.drives)+1)
+	seen := map[string]bool{}
+	if recorded != "" {
+		out = append(out, driveRoot(recorded))
+		seen[recorded] = true
+	}
+	for _, d := range s.drives {
+		if !seen[d.Path] {
+			out = append(out, driveRoot(d.Path))
+			seen[d.Path] = true
+		}
+	}
+	return out
 }
 
 // Verify recomputes the sha256 of an object and checks it matches its id.
@@ -815,7 +1031,7 @@ func (s *Store) GC() (GCResult, error) {
 	}
 	rows.Close()
 
-	orows, err := s.db.Query(`SELECT id, size FROM objects`)
+	orows, err := s.db.Query(`SELECT id, size, COALESCE(drive,'') FROM objects`)
 	if err != nil {
 		return res, err
 	}
@@ -825,13 +1041,14 @@ func (s *Store) GC() (GCResult, error) {
 	// would wait on the very connection the open rows holds —
 	// deadlock. (Found by the D8 cascade tests.)
 	type orphan struct {
-		id   string
-		size int64
+		id    string
+		size  int64
+		drive string
 	}
 	var orphans []orphan
 	for orows.Next() {
 		var o orphan
-		if err := orows.Scan(&o.id, &o.size); err != nil {
+		if err := orows.Scan(&o.id, &o.size, &o.drive); err != nil {
 			orows.Close()
 			return res, err
 		}
@@ -846,15 +1063,28 @@ func (s *Store) GC() (GCResult, error) {
 	orows.Close()
 
 	for _, o := range orphans {
-		if err := os.Remove(objectPath(s.root, o.id)); err != nil && !os.IsNotExist(err) {
-			continue // keep the row: a later GC retries
+		stuck := false
+		for _, root := range s.objectRoots(o.drive) {
+			err := os.Remove(objectPath(root, o.id))
+			if err == nil {
+				os.Remove(filepath.Dir(objectPath(root, o.id))) // tidy the fanout dir if now empty
+				break
+			}
+			if !os.IsNotExist(err) {
+				stuck = true // a real error: keep the row, a later GC retries
+				break
+			}
 		}
+		if stuck {
+			continue
+		}
+		// gone (deleted just now) or already absent on every drive:
+		// drop the row.
 		if _, err := s.db.Exec(`DELETE FROM objects WHERE id=?`, o.id); err != nil {
 			return res, err
 		}
 		res.Objects++
 		res.Bytes += o.size
-		os.Remove(filepath.Dir(objectPath(s.root, o.id))) // tidy the fanout dir if now empty
 	}
 	return res, nil
 }

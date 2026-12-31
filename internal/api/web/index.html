@@ -286,6 +286,17 @@
           <button class="ghost" style="margin:0 0 0 10px;padding:3px 10px;font-size:13px" onclick="checkUpdates()">Check for updates</button>
         </span>
       </div>
+      <h3 style="margin:16px 0 4px">Storage pool drives</h3>
+      <div style="font-size:13px;color:var(--dim);margin-bottom:4px">
+        Backups are spread across these drives. Set a limit in GB per
+        drive, or leave it blank for MAX (use the whole drive). When
+        every drive is at its limit, new backups are refused.
+      </div>
+      <div id="s-drives"></div>
+      <div style="display:flex;gap:8px;margin:8px 0;align-items:center">
+        <input type="text" id="s-newdrive" placeholder="/mnt/newdrive" style="flex:1;max-width:340px;margin:0">
+        <button class="ghost" style="margin:0" onclick="addDriveRow()">Add drive</button>
+      </div>
       <div class="msg" id="s-msg"></div>
       <button onclick="saveSettings()">Save settings</button>
       <button class="ghost" onclick="logout()">Log out</button>
@@ -544,13 +555,60 @@ function pollUpdate(){
   };
   tick();
 }
+// Storage-pool drive management (Settings). sDrives mirrors the pool:
+// each row is a drive path + a GB limit (0/blank = MAX). Saved with the
+// rest of the settings; the server validates and applies them.
+let sDrives=[];
+function renderDrives(){
+  const rows=sDrives.map((d,i)=>{
+    const lim=d.limit_gb>0?String(d.limit_gb):"";
+    let info;
+    if(d.path){
+      info="<b>"+esc(d.path)+"</b>"+(d.online?" &middot; "+GB(d.fs_free||0)+" free of "+GB(d.fs_total||0)+" &middot; peanut holds "+GB(d.used_bytes||0)
+        :" &middot; <span style='color:var(--bad)'>offline</span>");
+    }else{
+      info="<input type='text' value='' placeholder='/mnt/newdrive' style='max-width:320px;margin:0' oninput='sDrives["+i+"].path=this.value.trim()'>";
+    }
+    return "<div style='display:flex;gap:10px;align-items:center;margin:8px 0;flex-wrap:wrap'>"+
+      "<span style='flex:1;min-width:280px'>"+info+"</span>"+
+      "<label style='margin:0;font-size:13px;white-space:nowrap'>limit (GB):"+
+      "<input type='number' min='0' step='any' placeholder='MAX' style='max-width:90px;margin:0 4px' value='"+lim+"' "+
+      "oninput='sDrives["+i+"].limit_gb=parseFloat(this.value)||0'></label>"+
+      "<button class='rowbtn danger' style='margin:0' onclick='removeDrive("+i+")'>remove</button></div>";
+  });
+  $("s-drives").innerHTML=rows.join("")||"<div style='color:var(--dim);font-size:13px'>no drives in the pool</div>";
+}
+function addDriveRow(){
+  const v=$("s-newdrive").value.trim();
+  if(!v){$("s-newdrive").focus();return}
+  sDrives.push({path:v,limit_gb:0,online:true,fs_free:0,fs_total:0,used_bytes:0});
+  $("s-newdrive").value="";
+  renderDrives();
+}
+function removeDrive(i){
+  const d=sDrives[i];
+  if(d.used_bytes>0&&!confirm("Remove "+d.path+" from the pool?\nObjects already on it stay on disk; the Shell won't use them until you add the path back."))return;
+  sDrives.splice(i,1);
+  renderDrives();
+}
 async function saveSettings(){
+  const drives=[];
+  for(const d of sDrives){
+    if(!d.path){
+      const msg=$("s-msg");
+      msg.textContent="a drive row has no path - fill it in or remove it";
+      msg.className="msg err";
+      return;
+    }
+    drives.push({path:d.path,limit_gb:d.limit_gb||0});
+  }
   const body={high_water_mark:parseFloat($("s-hwm").value),beacon:$("s-beacon").checked,
-    beacon_port:parseInt($("s-bport").value,10)};
+    beacon_port:parseInt($("s-bport").value,10),drives:drives};
   const r=await api("/api/settings",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
   const msg=$("s-msg");
   msg.textContent=r.body.ok?"saved":(r.body.error||"save failed");
   msg.className="msg "+(r.body.ok?"ok":"err");
+  if(r.body.ok)loadSettings(); // refresh the drive list + usage numbers
 }
 
 async function loadMachines(){
@@ -653,15 +711,36 @@ async function loadOverview(){
   $("hdr-sub").textContent="v"+s.version;
   staleDays=s.stale_days||30;
   $("o-version").textContent=s.version;
-  $("o-pool").textContent=s.pool_set?esc(h.mountpoint||""):"(not set)";
+  const ndrv=(h.drives||[]).length;
+  $("o-pool").textContent=s.pool_set?(esc(h.mountpoint||"")+(ndrv>1?"  +"+(ndrv-1)+" more":"")):"(not set)";
   $("o-fs").textContent=h.store_fs||"–";
-  if(h.disk_total>0){
+  // Capacity bar: pool-level when the pool reports capacity (per-drive
+  // limits and MAX alike): fill = peanut's bytes vs the pool's allowed
+  // space; the tick marks the high water mark. Green below, amber within
+  // 10 points of the mark, red at/above. Falls back to the filesystem's
+  // free/total when no pool capacity is known (pre-setup).
+  const cap=Number(h.pool_capacity_bytes)||0;
+  if(cap>0){
+    const used=Number(h.pool_used_bytes)||0;
+    const ratio=Math.min(1,Math.max(0,used/cap));
+    const pct=Math.round(ratio*100);
+    $("o-cap").textContent=GB(used)+" used of "+GB(cap)+" pool space ("+pct+"%)";
+    const hwm=Number(h.high_water_mark)||0.9;
+    const fill=$("o-capfill");
+    fill.style.width=(ratio*100).toFixed(1)+"%";
+    fill.className="fill"+(ratio>=hwm?" crit":(ratio>=hwm-0.1?" warn":""));
+    const tick=$("o-caphwm");
+    tick.classList.remove("hidden");
+    tick.style.left="calc("+(hwm*100).toFixed(1)+"% - 1px)";
+    tick.title="high water mark: "+Math.round(hwm*100)+"%";
+    const bar=$("o-capbar");
+    bar.classList.remove("hidden");
+    const per=(h.drives||[]).map(d=>d.path+": "+GB(d.used_bytes||0)+" used"+(d.limit_gb>0?" of "+d.limit_gb+" GB limit":" (MAX)")+(d.online?"":" - offline")).join("\n");
+    bar.title=GB(used)+" of "+GB(cap)+" pool space used ("+pct+"%) - the Shell warns at "+Math.round(hwm*100)+"%"+(per?"\n"+per:"");
+  }else if(h.disk_total>0){
     const used=h.disk_total-h.disk_free;
     const pct=Math.round(used/h.disk_total*100);
     $("o-cap").textContent=GB(h.disk_free)+" free of "+GB(h.disk_total)+" ("+pct+"%)";
-    // Capacity bar: fill = used share of the backup drive; the tick
-    // marks the high water mark where the Shell starts warning.
-    // Green below, amber within 10 points of the mark, red at/above.
     const ratio=Math.min(1,Math.max(0,used/h.disk_total));
     const hwm=Number(h.high_water_mark)||0.9;
     const fill=$("o-capfill");
@@ -693,6 +772,8 @@ async function loadSettings(){
   $("s-hwm").value=s.high_water_mark;
   $("s-beacon").checked=!!s.beacon;
   $("s-bport").value=s.beacon_port;
+  sDrives=(s.drives||[]).map(d=>Object.assign({},d));
+  renderDrives();
   if(!s.helper_ok)$("s-msg").textContent="note: privileged helper not found at "+s.helper_path+" (map-drive needs it)";
 }
 

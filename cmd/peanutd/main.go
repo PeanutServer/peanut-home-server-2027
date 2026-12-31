@@ -54,7 +54,11 @@ func main() {
 
 	// The pool comes from the config; before the wizard runs it is
 	// blank and the store falls back to the data dir (D3).
-	st, err := store.OpenWith(cfg.DataDir, cfg.Pool, cfg.SQLiteJournalMode)
+	drives := make([]store.Drive, 0, len(cfg.PoolDrives))
+	for _, d := range cfg.PoolDrives {
+		drives = append(drives, store.Drive{Path: d.Path, LimitGB: d.LimitGB})
+	}
+	st, err := store.OpenWithDrives(cfg.DataDir, drives, cfg.SQLiteJournalMode)
 	if err != nil {
 		log.Fatalf("store: %v", err)
 	}

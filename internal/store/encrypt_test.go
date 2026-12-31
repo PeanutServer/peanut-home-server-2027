@@ -17,7 +17,7 @@ func TestEncryptedAtRest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, err := os.ReadFile(objectPath(s.root, id))
+	raw, err := os.ReadFile(objectPath(s.root(), id))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,7 +32,7 @@ func TestEncryptedAtRest(t *testing.T) {
 	if id2 != id {
 		t.Fatalf("dedup id mismatch: %q vs %q", id2, id)
 	}
-	files, _ := filepath.Glob(filepath.Join(s.root, "*", "*"))
+	files, _ := filepath.Glob(filepath.Join(s.root(), "*", "*"))
 	if len(files) != 1 {
 		t.Fatalf("on-disk object files = %d, want 1 (dedup)", len(files))
 	}
@@ -51,7 +51,7 @@ func TestLegacyPlaintextReadable(t *testing.T) {
 	s := openTemp(t)
 	data := []byte("an object written before encryption was turned on")
 	id := ID(data)
-	p := objectPath(s.root, id)
+	p := objectPath(s.root(), id)
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		t.Fatal(err)
 	}

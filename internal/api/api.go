@@ -143,18 +143,34 @@ type storeStats struct {
 }
 
 type healthPayload struct {
-	OK          bool     `json:"ok"`
-	Setup       bool     `json:"setup"`
-	StoreBytes  int64    `json:"store_bytes"`
-	DiskFree    int64    `json:"disk_free"`
-	DiskTotal   int64    `json:"disk_total"`
-	HighWater   float64  `json:"high_water_mark"`
-	Alerts      []string `json:"alerts"`
-	Warnings    []string `json:"warnings"`
-	StoreFS     string   `json:"store_fs"`
-	Mountpoint  string   `json:"store_mountpoint"`
-	JournalMode string   `json:"journal_mode"`
-	IntegrityOK bool     `json:"integrity_ok"`
+	OK          bool              `json:"ok"`
+	Setup       bool              `json:"setup"`
+	StoreBytes  int64             `json:"store_bytes"`
+	DiskFree    int64             `json:"disk_free"`
+	DiskTotal   int64             `json:"disk_total"`
+	PoolUsed    int64             `json:"pool_used_bytes"`
+	PoolCap     int64             `json:"pool_capacity_bytes"`
+	Drives      []store.DriveStat `json:"drives"`
+	HighWater   float64           `json:"high_water_mark"`
+	Alerts      []string          `json:"alerts"`
+	Warnings    []string          `json:"warnings"`
+	StoreFS     string            `json:"store_fs"`
+	Mountpoint  string            `json:"store_mountpoint"`
+	JournalMode string            `json:"journal_mode"`
+	IntegrityOK bool              `json:"integrity_ok"`
+}
+
+// humanBytes formats a byte count for alert text (GiB, matching the UI).
+func humanBytes(n int64) string {
+	const gib = 1073741824
+	if n >= gib {
+		return fmt.Sprintf("%.1f GB", float64(n)/gib)
+	}
+	const mib = 1048576
+	if n >= mib {
+		return fmt.Sprintf("%.0f MB", float64(n)/mib)
+	}
+	return fmt.Sprintf("%d B", n)
 }
 
 var (
@@ -462,14 +478,14 @@ func (s *Server) routes() {
 				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 				return
 			}
-			if err := s.store.SetPool(req.Pool); err != nil {
+			if err := s.store.SetDrives([]store.Drive{{Path: req.Pool}}); err != nil {
 				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "pool: " + err.Error()})
 				return
 			}
 			s.cfg.ShellName = req.ShellName
 			s.cfg.AdminUser = req.AdminUser
 			s.cfg.AdminHash = hash
-			s.cfg.Pool = req.Pool
+			s.cfg.SetPoolDrives([]config.PoolDrive{{Path: req.Pool}})
 			// D8: the wizard's admin is also a users-table account.
 			// Re-running setup resets that account's password and
 			// ensures the admin role.
@@ -633,6 +649,7 @@ func (s *Server) routes() {
 				"pool_fs":         fsInfo.FSType,
 				"pool_mount":      fsInfo.Mountpoint,
 				"pool_warning":    fsInfo.Warning(),
+				"drives":          s.store.DriveStats(),
 				"journal_mode":    journalMode,
 				"high_water_mark": s.cfg.HighWaterMark,
 				"beacon":          s.cfg.Beacon,
@@ -650,6 +667,10 @@ func (s *Server) routes() {
 				HighWaterMark *float64 `json:"high_water_mark"`
 				Beacon        *bool    `json:"beacon"`
 				BeaconPort    *int     `json:"beacon_port"`
+				Drives        *[]struct {
+					Path    string `json:"path"`
+					LimitGB int64  `json:"limit_gb"`
+				} `json:"drives"`
 			}
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad json"})
@@ -665,6 +686,46 @@ func (s *Server) routes() {
 					return
 				}
 				s.cfg.Pool = *req.Pool
+			}
+			// Drives: replace the pool's drive list (Settings drive
+			// management). Validated before anything is applied.
+			if req.Drives != nil {
+				drives := make([]store.Drive, 0, len(*req.Drives))
+				seen := map[string]bool{}
+				for _, d := range *req.Drives {
+					p := strings.TrimSpace(d.Path)
+					if p == "" {
+						writeJSON(w, http.StatusBadRequest, map[string]string{"error": "a drive has no path"})
+						return
+					}
+					if seen[p] {
+						writeJSON(w, http.StatusBadRequest, map[string]string{"error": "duplicate drive: " + p})
+						return
+					}
+					seen[p] = true
+					if d.LimitGB < 0 {
+						writeJSON(w, http.StatusBadRequest, map[string]string{"error": "drive limit cannot be negative: " + p})
+						return
+					}
+					if fi, err := os.Stat(p); err != nil || !fi.IsDir() {
+						writeJSON(w, http.StatusBadRequest, map[string]string{"error": "drive is not a directory: " + p})
+						return
+					}
+					drives = append(drives, store.Drive{Path: p, LimitGB: d.LimitGB})
+				}
+				if len(drives) == 0 {
+					writeJSON(w, http.StatusBadRequest, map[string]string{"error": "the pool needs at least one drive"})
+					return
+				}
+				if err := s.store.SetDrives(drives); err != nil {
+					writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "drives: " + err.Error()})
+					return
+				}
+				cd := make([]config.PoolDrive, len(drives))
+				for i, d := range drives {
+					cd[i] = config.PoolDrive{Path: d.Path, LimitGB: d.LimitGB}
+				}
+				s.cfg.SetPoolDrives(cd)
 			}
 			if req.HighWaterMark != nil && *req.HighWaterMark > 0.1 && *req.HighWaterMark <= 0.99 {
 				s.cfg.HighWaterMark = *req.HighWaterMark
@@ -835,6 +896,10 @@ func (s *Server) routes() {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": store.ErrNoPool.Error()})
 			return
 		}
+		if errors.Is(err, store.ErrPoolFull) {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
+			return
+		}
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
@@ -995,19 +1060,47 @@ func (s *Server) routes() {
 			alerts = append(alerts, "setup not finished - open the web UI to name the Shell and pick a storage pool")
 		}
 		if err == nil {
-			free := int64(st.Bavail * st.Bsize)
-			total := int64(st.Blocks * st.Bsize)
-			usage.free, usage.total = free, total
-			if total > 0 {
-				ratio := float64(total-free) / float64(total)
-				if ratio > s.cfg.HighWaterMark {
-					ok = false
-					alerts = append(alerts, fmt.Sprintf("capacity high water: %.0f%% used", ratio*100))
-				}
-			}
+			usage.free, usage.total = int64(st.Bavail*st.Bsize), int64(st.Blocks*st.Bsize)
 		} else {
 			ok = false
 			alerts = append(alerts, "statfs: "+err.Error())
+		}
+		// Pool capacity: per drive, its limit (when set) capped by the
+		// physical filesystem size; MAX drives contribute their whole
+		// filesystem. The overview bar, the high-water alert and the
+		// full-pool alert all read these numbers.
+		dstats := s.store.DriveStats()
+		var poolUsed, poolCap int64
+		atLimit := 0
+		for _, d := range dstats {
+			poolUsed += d.UsedBytes
+			cap := d.FSTotal
+			if d.LimitGB > 0 && d.LimitGB<<30 < cap {
+				cap = d.LimitGB << 30
+			}
+			poolCap += cap
+			if cap <= 0 {
+				continue // offline drive: can't judge it
+			}
+			if d.UsedBytes >= cap {
+				atLimit++
+				if d.LimitGB > 0 {
+					warnings = append(warnings, fmt.Sprintf("%s: at its %d GB limit", d.Path, d.LimitGB))
+				}
+			} else if d.FSTotal > 0 && d.FSFree*20 < d.FSTotal {
+				warnings = append(warnings, fmt.Sprintf("%s: only %s physically free", d.Path, humanBytes(d.FSFree)))
+			}
+		}
+		if poolCap > 0 {
+			ratio := float64(poolUsed) / float64(poolCap)
+			if ratio > s.cfg.HighWaterMark {
+				ok = false
+				alerts = append(alerts, fmt.Sprintf("capacity high water: %.0f%% of pool space used", ratio*100))
+			}
+		}
+		if len(dstats) > 0 && atLimit == len(dstats) {
+			ok = false
+			alerts = append(alerts, "storage pool full: every drive is at its limit - raise a limit or add a drive in Settings")
 		}
 		if len(alerts) == 0 {
 			alerts = []string{}
@@ -1018,6 +1111,7 @@ func (s *Server) routes() {
 		writeJSON(w, http.StatusOK, healthPayload{
 			OK: ok, Setup: s.cfg.SetupComplete(), StoreBytes: bytes,
 			DiskFree: usage.free, DiskTotal: usage.total,
+			PoolUsed: poolUsed, PoolCap: poolCap, Drives: dstats,
 			HighWater: s.cfg.HighWaterMark, Alerts: alerts,
 			Warnings: warnings, StoreFS: fsInfo.FSType,
 			Mountpoint: fsInfo.Mountpoint, JournalMode: journalMode,

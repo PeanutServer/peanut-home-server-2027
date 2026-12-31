@@ -51,7 +51,7 @@ func TestDedupSameContentOneCopy(t *testing.T) {
 		t.Fatalf("same content, different ids: %s vs %s", id1, id2)
 	}
 	// exactly one file on disk
-	matches, _ := filepath.Glob(filepath.Join(s.root, "*", "*"))
+	matches, _ := filepath.Glob(filepath.Join(s.root(), "*", "*"))
 	if len(matches) != 1 {
 		t.Fatalf("on-disk copies = %d, want 1: %v", len(matches), matches)
 	}

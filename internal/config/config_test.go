@@ -33,7 +33,7 @@ func TestOverridesFromFile(t *testing.T) {
 		c.BeaconPort != 12345 {
 		t.Fatalf("bad parse: %+v", c)
 	}
-	if c.Version() != "0.5.2" {
+	if c.Version() != "0.5.3" {
 		t.Fatalf("version = %q", c.Version())
 	}
 }
@@ -93,5 +93,30 @@ func TestSaveRoundTrip(t *testing.T) {
 	if got.ShellName != "Home Shell" || got.Pool != "/mnt/backup" ||
 		got.AdminUser != "admin" || got.AdminHash != "pbkdf2:9" {
 		t.Fatalf("roundtrip mismatch: %+v", got)
+	}
+}
+
+// TestPoolDrivesMigration: a legacy single-pool config migrates into
+// PoolDrives (one drive, MAX limit) and Pool mirrors the first drive.
+func TestPoolDrivesMigration(t *testing.T) {
+	c := &Config{Pool: "/mnt/oldpool"}
+	c.normalize()
+	if len(c.PoolDrives) != 1 || c.PoolDrives[0].Path != "/mnt/oldpool" || c.PoolDrives[0].LimitGB != 0 {
+		t.Fatalf("legacy pool should migrate to one MAX drive, got %+v", c.PoolDrives)
+	}
+	if c.Pool != "/mnt/oldpool" {
+		t.Fatalf("Pool should mirror the first drive, got %q", c.Pool)
+	}
+	if !c.PoolSet() {
+		t.Fatal("PoolSet should be true")
+	}
+	// SetPoolDrives keeps Pool in sync.
+	c.SetPoolDrives([]PoolDrive{{Path: "/a", LimitGB: 5}, {Path: "/b"}})
+	if c.Pool != "/a" || len(c.PoolDrives) != 2 || c.PoolDrives[0].LimitGB != 5 {
+		t.Fatalf("SetPoolDrives out of sync: %+v pool=%q", c.PoolDrives, c.Pool)
+	}
+	c.SetPoolDrives(nil)
+	if c.Pool != "" || c.PoolSet() {
+		t.Fatal("empty drive list should clear the pool")
 	}
 }
