@@ -22,7 +22,7 @@ type Config struct {
 	SQLiteJournalMode string `toml:"sqlite_journal_mode"`
 	// ShellName is the admin-facing name of this Shell. Empty until the
 	// web wizard runs (fresh installs are thin: the wizard names the
-	// Shell).
+	// Shell); an empty value falls back to the product default.
 	ShellName string `toml:"shell_name"`
 	// AdminUser/AdminHash hold the dashboard admin login (PBKDF2 hash,
 	// see internal/auth). Both empty = admin not configured (the wizard
@@ -128,7 +128,7 @@ func (c *Config) normalize() *Config {
 		c.HighWaterMark = d.HighWaterMark
 	}
 	if c.ShellName == "" {
-		c.ShellName = c.Hostname
+		c.ShellName = "PeanutServer2027"
 	}
 	if c.Pool == "" {
 		if fi, err := os.Stat(filepath.Join(c.DataDir, "store")); err == nil && fi.IsDir() {

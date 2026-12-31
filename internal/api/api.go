@@ -305,8 +305,8 @@ func (s *Server) routes() {
 					"error": "shell name, admin login, password and storage pool are all required"})
 				return
 			}
-			if len(req.Password) < 8 {
-				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "password must be at least 8 characters"})
+			if err := auth.CheckPasswordPolicy(req.Password); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 				return
 			}
 			if fi, err := os.Stat(req.Pool); err != nil || !fi.IsDir() {
@@ -890,9 +890,9 @@ func (s *Server) routes() {
 		for _, x := range machines {
 			out = append(out, m{ID: x.ID, Name: x.Name, OS: x.OS, Created: x.Created,
 				LastBackup: x.LastBackup, Schedule: x.Schedule,
-				Stale:      store.IsStale(x.LastBackup, now),
-				Owner:      x.Owner,
-				OwnerName:  userNames[x.Owner]})
+				Stale:     store.IsStale(x.LastBackup, now),
+				Owner:     x.Owner,
+				OwnerName: userNames[x.Owner]})
 		}
 		writeJSON(w, http.StatusOK, out)
 	})
@@ -971,8 +971,8 @@ func (s *Server) routes() {
 				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "username and password are required"})
 				return
 			}
-			if len(req.Password) < 8 {
-				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "password must be at least 8 characters"})
+			if err := auth.CheckPasswordPolicy(req.Password); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 				return
 			}
 			if req.Role == "" {
@@ -1034,8 +1034,8 @@ func (s *Server) routes() {
 				}
 			}
 			if req.Password != nil && *req.Password != "" {
-				if len(*req.Password) < 8 {
-					writeJSON(w, http.StatusBadRequest, map[string]string{"error": "password must be at least 8 characters"})
+				if err := auth.CheckPasswordPolicy(*req.Password); err != nil {
+					writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 					return
 				}
 				hash, err := auth.HashPassword(*req.Password)

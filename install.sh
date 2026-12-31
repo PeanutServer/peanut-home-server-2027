@@ -18,6 +18,19 @@ SRC_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 log() { echo "[peanut-install] $*"; }
 
+# Product password policy, mirroring auth.CheckPasswordPolicy in the
+# daemon: 12+ characters, mixed case, at least one letter and one digit;
+# symbols allowed but never required. Echoes the first missing requirement
+# and exits non-zero when the password is invalid.
+pw_reason() {
+  pw="$1"
+  [ "${#pw}" -ge 12 ] || { echo "at least 12 characters"; return 1; }
+  LC_ALL=C printf '%s' "$pw" | grep -q '[A-Z]' || { echo "an uppercase letter"; return 1; }
+  LC_ALL=C printf '%s' "$pw" | grep -q '[a-z]' || { echo "a lowercase letter"; return 1; }
+  LC_ALL=C printf '%s' "$pw" | grep -q '[0-9]' || { echo "a number"; return 1; }
+  return 0
+}
+
 [ "$(id -u)" = 0 ] || { echo "run as root (sudo)"; exit 1; }
 
 YES=0
@@ -138,9 +151,13 @@ fi
 # ---------------------------------------------------------------
 # the questionnaire
 # ---------------------------------------------------------------
-SHELL_NAME="${PEANUT_SHELL_NAME:-$(hostname)}"
-ADMIN_USER="${PEANUT_ADMIN_USER:-admin}"
+SHELL_NAME="${PEANUT_SHELL_NAME:-PeanutServer2027}"
+ADMIN_USER="${PEANUT_ADMIN_USER:-Admin}"
 ADMIN_PASS="${PEANUT_ADMIN_PASS:-}"
+if [ -n "$ADMIN_PASS" ] && ! r="$(pw_reason "$ADMIN_PASS")"; then
+  echo "[peanut-install] ERROR: PEANUT_ADMIN_PASS needs $r (policy: 12+ chars, mixed case, letters and numbers)" >&2
+  exit 1
+fi
 DATA_DIR="${PEANUT_DATA_DIR:-}"
 
 if [ "$YES" = "0" ] && [ -t 0 ]; then
@@ -158,11 +175,14 @@ if [ "$YES" = "0" ] && [ -t 0 ]; then
   [ -n "$ans" ] && SHELL_NAME="$ans"
   read -r -p "Admin login (for the web dashboard on this server): [$ADMIN_USER] " ans
   [ -n "$ans" ] && ADMIN_USER="$ans"
-  read -r -s -p "Admin password: " ans; echo
-  P1="$ans"
-  read -r -s -p "Admin password (again): " ans; echo
-  if [ "$P1" != "$ans" ]; then echo "passwords do not match"; exit 1; fi
-  [ -n "$P1" ] || { echo "password must not be empty"; exit 1; }
+  while :; do
+    read -r -s -p "Admin password (12+ chars, mixed case, letters and numbers; symbols ok): " ans; echo
+    P1="$ans"
+    read -r -s -p "Admin password (again): " ans; echo
+    if [ "$P1" != "$ans" ]; then echo "  passwords do not match - try again"; continue; fi
+    if ! r="$(pw_reason "$P1")"; then echo "  password needs $r - try again"; continue; fi
+    break
+  done
   ADMIN_PASS="$P1"
   echo
   echo "Where should this Shell hold backups? Storage is independent - a"

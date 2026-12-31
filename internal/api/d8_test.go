@@ -14,8 +14,8 @@ import (
 // setupShell runs the wizard and returns the admin session token.
 func setupShell(t *testing.T, s *Server, pool string) string {
 	t.Helper()
-	postJSON(t, s, "/api/setup", `{"shell_name":"S","admin_user":"admin","password":"longenough","pool":"`+pool+`"}`, "")
-	return loginToken(t, s, "admin", "longenough")
+	postJSON(t, s, "/api/setup", `{"shell_name":"S","admin_user":"admin","password":"Longenough1x","pool":"`+pool+`"}`, "")
+	return loginToken(t, s, "admin", "Longenough1x")
 }
 
 func TestLoginRoleAndMe(t *testing.T) {
@@ -76,7 +76,7 @@ func TestUserAdminFlow(t *testing.T) {
 	admin := setupShell(t, s, pool)
 
 	// Create an account.
-	code, body := postJSON(t, s, "/api/users", `{"username":"bob","password":"bobspass1"}`, admin)
+	code, body := postJSON(t, s, "/api/users", `{"username":"bob","password":"BobsPassword1"}`, admin)
 	if code != http.StatusOK {
 		t.Fatalf("create user: %d %s", code, body)
 	}
@@ -88,18 +88,18 @@ func TestUserAdminFlow(t *testing.T) {
 	}
 
 	// Duplicate -> 409. Short password -> 400. Bad role -> 400.
-	if code, _ = postJSON(t, s, "/api/users", `{"username":"bob","password":"anotherpass"}`, admin); code != http.StatusConflict {
+	if code, _ = postJSON(t, s, "/api/users", `{"username":"bob","password":"AnotherPass1x"}`, admin); code != http.StatusConflict {
 		t.Fatalf("duplicate: want 409, got %d", code)
 	}
 	if code, _ = postJSON(t, s, "/api/users", `{"username":"x","password":"short"}`, admin); code != http.StatusBadRequest {
 		t.Fatalf("short password: want 400, got %d", code)
 	}
-	if code, _ = postJSON(t, s, "/api/users", `{"username":"x","password":"longenough1","role":"wizard"}`, admin); code != http.StatusBadRequest {
+	if code, _ = postJSON(t, s, "/api/users", `{"username":"x","password":"Longenough1xy","role":"wizard"}`, admin); code != http.StatusBadRequest {
 		t.Fatalf("bad role: want 400, got %d", code)
 	}
 
 	// The new account can log in and carries role "user".
-	tok := loginToken(t, s, "bob", "bobspass1")
+	tok := loginToken(t, s, "bob", "BobsPassword1")
 	code, body = do(t, s, "GET", "/api/me", "", tok)
 	if code != http.StatusOK || !strings.Contains(body, `"role":"user"`) {
 		t.Fatalf("bob me: %d %s", code, body)
@@ -125,7 +125,7 @@ func TestUserAdminFlow(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("rename: %d %s", w.Code, w.Body.String())
 	}
-	tok2 := loginToken(t, s, "robert", "bobspass1")
+	tok2 := loginToken(t, s, "robert", "BobsPassword1")
 	if code, body = do(t, s, "GET", "/api/me", "", tok2); code != http.StatusOK || !strings.Contains(body, `"user":"robert"`) {
 		t.Fatalf("me after rename: %d %s", code, body)
 	}
@@ -136,8 +136,8 @@ func TestRolePromotionRetagsLiveSessions(t *testing.T) {
 	s, _, _ := newTestServer(t, pool)
 	admin := setupShell(t, s, pool)
 
-	postJSON(t, s, "/api/users", `{"username":"bob","password":"bobspass1"}`, admin)
-	bob := loginToken(t, s, "bob", "bobspass1")
+	postJSON(t, s, "/api/users", `{"username":"bob","password":"BobsPassword1"}`, admin)
+	bob := loginToken(t, s, "bob", "BobsPassword1")
 
 	// Bob cannot moderate.
 	if code, _ := do(t, s, "GET", "/api/users", "", bob); code != http.StatusUnauthorized {
@@ -200,7 +200,7 @@ func TestLastAdminGuards(t *testing.T) {
 	}
 
 	// Promote a second admin first; then the original demotes fine.
-	postJSON(t, s, "/api/users", `{"username":"root2","password":"root2pass1","role":"admin"}`, admin)
+	postJSON(t, s, "/api/users", `{"username":"root2","password":"Root2Password1","role":"admin"}`, admin)
 	req = httptest.NewRequest("PATCH", "/api/users/"+adminID, strings.NewReader(`{"role":"user"}`))
 	req.Header.Set("Authorization", "Bearer "+admin)
 	w = httptest.NewRecorder()
@@ -215,8 +215,8 @@ func TestPasswordRotationKillsSessions(t *testing.T) {
 	s, _, _ := newTestServer(t, pool)
 	admin := setupShell(t, s, pool)
 
-	postJSON(t, s, "/api/users", `{"username":"bob","password":"bobspass1"}`, admin)
-	bob := loginToken(t, s, "bob", "bobspass1")
+	postJSON(t, s, "/api/users", `{"username":"bob","password":"BobsPassword1"}`, admin)
+	bob := loginToken(t, s, "bob", "BobsPassword1")
 	if code, _ := do(t, s, "GET", "/api/me", "", bob); code != http.StatusOK {
 		t.Fatalf("bob me: %d", code)
 	}
@@ -231,7 +231,7 @@ func TestPasswordRotationKillsSessions(t *testing.T) {
 			bobID = u["id"].(string)
 		}
 	}
-	req := httptest.NewRequest("PATCH", "/api/users/"+bobID, strings.NewReader(`{"password":"newbobpass1"}`))
+	req := httptest.NewRequest("PATCH", "/api/users/"+bobID, strings.NewReader(`{"password":"NewBobPass12x"}`))
 	req.Header.Set("Authorization", "Bearer "+admin)
 	w := httptest.NewRecorder()
 	s.mux.ServeHTTP(w, req)
@@ -243,7 +243,7 @@ func TestPasswordRotationKillsSessions(t *testing.T) {
 	if code, _ := do(t, s, "GET", "/api/me", "", bob); code != http.StatusUnauthorized {
 		t.Fatalf("old session after rotation: want 401, got %d", code)
 	}
-	if code, _ := do(t, s, "GET", "/api/me", "", loginToken(t, s, "bob", "newbobpass1")); code != http.StatusOK {
+	if code, _ := do(t, s, "GET", "/api/me", "", loginToken(t, s, "bob", "NewBobPass12x")); code != http.StatusOK {
 		t.Fatalf("new password: want 200, got %d", code)
 	}
 }
@@ -253,8 +253,8 @@ func TestUserDeleteCascadeAPI(t *testing.T) {
 	s, _, _ := newTestServer(t, pool)
 	admin := setupShell(t, s, pool)
 
-	postJSON(t, s, "/api/users", `{"username":"bob","password":"bobspass1"}`, admin)
-	bob := loginToken(t, s, "bob", "bobspass1")
+	postJSON(t, s, "/api/users", `{"username":"bob","password":"BobsPassword1"}`, admin)
+	bob := loginToken(t, s, "bob", "BobsPassword1")
 
 	// Bob enrolls his own nut while logged in: owner-on-enroll.
 	code, body := postJSON(t, s, "/api/machines/enroll", `{"name":"Bob Nut","os":"linux"}`, bob)
@@ -344,7 +344,7 @@ func TestMachineModerationAPI(t *testing.T) {
 	}
 
 	// Re-assign owner to a bogus user -> 400; to a real user -> 200.
-	postJSON(t, s, "/api/users", `{"username":"carol","password":"carolpass1"}`, admin)
+	postJSON(t, s, "/api/users", `{"username":"carol","password":"CarolPassword1"}`, admin)
 	_, body = do(t, s, "GET", "/api/users", "", admin)
 	var users []map[string]any
 	json.Unmarshal([]byte(body), &users)

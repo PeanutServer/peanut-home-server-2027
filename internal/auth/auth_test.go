@@ -52,3 +52,30 @@ func TestHashesAreSalted(t *testing.T) {
 		t.Error("two hashes of the same password are identical — salt missing")
 	}
 }
+
+func TestCheckPasswordPolicy(t *testing.T) {
+	good := []string{
+		"Passw0rdlong",       // 12, mixed case, digit
+		"Longenough1x",       // 12
+		"Str0ng-Passphrase!", // symbols allowed
+		"M1xedCasePassword",
+	}
+	for _, pw := range good {
+		if err := CheckPasswordPolicy(pw); err != nil {
+			t.Errorf("expected %q valid: %v", pw, err)
+		}
+	}
+	bad := []string{
+		"short1A",         // too short
+		"alllowercase12",  // no uppercase
+		"ALLUPPERCASE123", // no lowercase
+		"NodigitsHere!",   // no digit
+		"123456789012",    // no letters
+		"Passw0rdlon",     // 11 chars
+	}
+	for _, pw := range bad {
+		if err := CheckPasswordPolicy(pw); err == nil {
+			t.Errorf("expected %q invalid", pw)
+		}
+	}
+}

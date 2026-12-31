@@ -10,9 +10,12 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 const (
@@ -61,4 +64,31 @@ func VerifyPassword(stored, pw string) bool {
 		return false
 	}
 	return subtle.ConstantTimeCompare(dk, want) == 1
+}
+
+// CheckPasswordPolicy enforces the product password policy: at least 12
+// characters, mixed case, and at least one letter and one digit. Symbols
+// are allowed but never required.
+func CheckPasswordPolicy(pw string) error {
+	if utf8.RuneCountInString(pw) < 12 {
+		return errors.New("password must be at least 12 characters")
+	}
+	var upper, lower, digit bool
+	for _, r := range pw {
+		switch {
+		case unicode.IsUpper(r):
+			upper = true
+		case unicode.IsLower(r):
+			lower = true
+		case unicode.IsDigit(r):
+			digit = true
+		}
+	}
+	if !upper || !lower {
+		return errors.New("password must mix upper and lower case letters")
+	}
+	if !digit {
+		return errors.New("password must include at least one number")
+	}
+	return nil
 }

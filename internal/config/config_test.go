@@ -60,6 +60,22 @@ func TestPoolMigrationFromDataDir(t *testing.T) {
 	}
 }
 
+func TestShellNameDefault(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "peanut.toml")
+	in := Default()
+	in.ShellName = "" // fresh install: the product default must fill in
+	if err := Save(p, in); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ShellName != "PeanutServer2027" {
+		t.Fatalf("default shell name: got %q", got.ShellName)
+	}
+}
+
 func TestSaveRoundTrip(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "sub", "peanut.toml")
 	in := Default()

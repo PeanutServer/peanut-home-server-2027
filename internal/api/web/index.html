@@ -106,7 +106,7 @@
       <input type="text" id="w-shell" placeholder="e.g. Home Shell" maxlength="40">
       <label>Admin login</label>
       <input type="text" id="w-user" placeholder="e.g. root" autocomplete="username">
-      <label>Admin password (8+ characters)</label>
+      <label>Admin password (12+ chars, mixed case, letters and numbers)</label>
       <input type="password" id="w-pass" placeholder="secret" autocomplete="new-password">
     </div>
 
@@ -232,7 +232,7 @@
       <div class="addrow">
         <div style="flex:1;min-width:150px"><label>New username</label>
           <input type="text" id="u-new-name" maxlength="40"></div>
-        <div style="flex:1;min-width:150px"><label>New password (8+)</label>
+        <div style="flex:1;min-width:150px"><label>New password (12+, mixed case, letters and numbers)</label>
           <input type="password" id="u-new-pass" autocomplete="new-password"></div>
         <div><label>Role</label>
           <select id="u-new-role"><option value="user">user</option><option value="admin">admin</option></select></div>
@@ -338,6 +338,9 @@ async function finishSetup(){
   const body={shell_name:$("w-shell").value.trim(),admin_user:$("w-user").value.trim(),
     password:$("w-pass").value,pool:currentPoolPath()};
   const msg=$("w-msg");
+  if(body.password.length<12||!/[A-Z]/.test(body.password)||!/[a-z]/.test(body.password)||!/[0-9]/.test(body.password)){
+    msg.textContent="password needs 12+ characters with mixed case and at least one number";msg.className="msg err";return;
+  }
   const r=await api("/api/setup",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
   if(r.body.ok){
     if(r.body.pairing_code){
@@ -556,7 +559,7 @@ async function boot(){
     // prefill only when this wizard is a re-run (admin already set):
     // a fresh install starts blank so the name is a real choice, and
     // typing over a prefilled value appends to it
-    $("w-shell").value=u.admin_set?(u.shell_name||""):"";
+    $("w-shell").value=(u.admin_set&&u.shell_name)||"PeanutServer2027";
     $("w-user").value=u.admin_user||"";
     if(!u.pool_set){show("wizard");}
     else{show("login");}

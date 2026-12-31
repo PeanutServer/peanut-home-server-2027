@@ -105,7 +105,7 @@ func TestHealthAlertsBeforeSetup(t *testing.T) {
 func TestSetupWizardCompletes(t *testing.T) {
 	pool := t.TempDir()
 	s, cfg, st := newTestServer(t, pool)
-	body := `{"shell_name":"Home Shell","admin_user":"admin","password":"s3cret-pass","pool":"` + pool + `"}`
+	body := `{"shell_name":"Home Shell","admin_user":"admin","password":"S3cret-passX1","pool":"` + pool + `"}`
 	code, got := postJSON(t, s, "/api/setup", body, "")
 	if code != http.StatusOK {
 		t.Fatalf("setup: %d %s", code, got)
@@ -125,7 +125,7 @@ func TestSetupWizardCompletes(t *testing.T) {
 		t.Fatalf("setup GET: %s", got)
 	}
 	// and the login now works
-	tok := loginToken(t, s, "admin", "s3cret-pass")
+	tok := loginToken(t, s, "admin", "S3cret-passX1")
 	code, got = do(t, s, "GET", "/api/status", "", tok)
 	if !strings.Contains(got, `"setup":true`) {
 		t.Fatalf("status after setup: %s", got)
@@ -136,9 +136,9 @@ func TestSetupWizardRejectsBad(t *testing.T) {
 	pool := t.TempDir()
 	s, _, _ := newTestServer(t, pool)
 	cases := []struct{ name, body string }{
-		{"no pool", `{"shell_name":"S","admin_user":"a","password":"longenough"}`},
+		{"no pool", `{"shell_name":"S","admin_user":"a","password":"Longenough1x"}`},
 		{"short password", `{"shell_name":"S","admin_user":"a","password":"short","pool":"` + pool + `"}`},
-		{"pool not dir", `{"shell_name":"S","admin_user":"a","password":"longenough","pool":"` + pool + `/nofile` + `"}`},
+		{"pool not dir", `{"shell_name":"S","admin_user":"a","password":"Longenough1x","pool":"` + pool + `/nofile` + `"}`},
 	}
 	for _, c := range cases {
 		code, got := postJSON(t, s, "/api/setup", c.body, "")
@@ -151,8 +151,8 @@ func TestSetupWizardRejectsBad(t *testing.T) {
 func TestMachinesShowStale(t *testing.T) {
 	pool := t.TempDir()
 	s, _, st := newTestServer(t, pool)
-	postJSON(t, s, "/api/setup", `{"shell_name":"S","admin_user":"a","password":"longenough","pool":"`+pool+`"}`, "")
-	tok := loginToken(t, s, "a", "longenough")
+	postJSON(t, s, "/api/setup", `{"shell_name":"S","admin_user":"a","password":"Longenough1x","pool":"`+pool+`"}`, "")
+	tok := loginToken(t, s, "a", "Longenough1x")
 
 	postJSON(t, s, "/api/machines/enroll", `{"name":"Old One","os":"linux"}`, tok)
 	postJSON(t, s, "/api/machines/enroll", `{"name":"Fresh One","os":"linux"}`, tok)
@@ -183,8 +183,8 @@ func TestMachinesShowStale(t *testing.T) {
 func TestSettingsRoundTrip(t *testing.T) {
 	pool := t.TempDir()
 	s, cfg, _ := newTestServer(t, pool)
-	postJSON(t, s, "/api/setup", `{"shell_name":"S","admin_user":"a","password":"longenough","pool":"`+pool+`"}`, "")
-	tok := loginToken(t, s, "a", "longenough")
+	postJSON(t, s, "/api/setup", `{"shell_name":"S","admin_user":"a","password":"Longenough1x","pool":"`+pool+`"}`, "")
+	tok := loginToken(t, s, "a", "Longenough1x")
 
 	// unauthorized without token
 	code, _ := do(t, s, "GET", "/api/settings", "", "")
@@ -213,8 +213,8 @@ func TestSettingsRoundTrip(t *testing.T) {
 func TestPoolMountWithoutHelper(t *testing.T) {
 	pool := t.TempDir()
 	s, _, _ := newTestServer(t, pool)
-	postJSON(t, s, "/api/setup", `{"shell_name":"S","admin_user":"a","password":"longenough","pool":"`+pool+`"}`, "")
-	tok := loginToken(t, s, "a", "longenough")
+	postJSON(t, s, "/api/setup", `{"shell_name":"S","admin_user":"a","password":"Longenough1x","pool":"`+pool+`"}`, "")
+	tok := loginToken(t, s, "a", "Longenough1x")
 	code, body := postJSON(t, s, "/api/pool/mount",
 		`{"mountpoint":"/mnt/x","uri":"cifs://srv/share","username":"u","password":"p"}`, tok)
 	// helper binary is a temp file that does not exist -> error, not a panic
@@ -244,8 +244,8 @@ var _ = auth.VerifyPassword
 func TestObjectAndFileEndpoints(t *testing.T) {
 	pool := t.TempDir()
 	s, _, _ := newTestServer(t, pool)
-	postJSON(t, s, "/api/setup", `{"shell_name":"S","admin_user":"a","password":"longenough","pool":"`+pool+`"}`, "")
-	admin := loginToken(t, s, "a", "longenough")
+	postJSON(t, s, "/api/setup", `{"shell_name":"S","admin_user":"a","password":"Longenough1x","pool":"`+pool+`"}`, "")
+	admin := loginToken(t, s, "a", "Longenough1x")
 
 	code, body := postJSON(t, s, "/api/machines/enroll", `{"name":"Test Nut","os":"linux"}`, admin)
 	if code != http.StatusOK {
@@ -332,8 +332,8 @@ func TestObjectAndFileEndpoints(t *testing.T) {
 func TestScheduleEndpoint(t *testing.T) {
 	pool := t.TempDir()
 	s, _, _ := newTestServer(t, pool)
-	postJSON(t, s, "/api/setup", `{"shell_name":"S","admin_user":"a","password":"longenough","pool":"`+pool+`"}`, "")
-	admin := loginToken(t, s, "a", "longenough")
+	postJSON(t, s, "/api/setup", `{"shell_name":"S","admin_user":"a","password":"Longenough1x","pool":"`+pool+`"}`, "")
+	admin := loginToken(t, s, "a", "Longenough1x")
 
 	code, body := postJSON(t, s, "/api/machines/enroll", `{"name":"Sched Nut","os":"linux"}`, admin)
 	if code != http.StatusOK {
@@ -384,8 +384,8 @@ func TestScheduleEndpoint(t *testing.T) {
 func TestEnrollReEnrollGate(t *testing.T) {
 	pool := t.TempDir()
 	s, _, st := newTestServer(t, pool)
-	postJSON(t, s, "/api/setup", `{"shell_name":"S","admin_user":"a","password":"longenough","pool":"`+pool+`"}`, "")
-	admin := loginToken(t, s, "a", "longenough")
+	postJSON(t, s, "/api/setup", `{"shell_name":"S","admin_user":"a","password":"Longenough1x","pool":"`+pool+`"}`, "")
+	admin := loginToken(t, s, "a", "Longenough1x")
 
 	// A new name enrolls freely and gets a token.
 	code, body := postJSON(t, s, "/api/machines/enroll", `{"name":"Gate Nut","os":"linux"}`, admin)

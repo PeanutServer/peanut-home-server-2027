@@ -53,11 +53,11 @@ func d9TestServer(t *testing.T) (*Server, *config.Config, *store.Store) {
 func d9Setup(t *testing.T, s *Server, pool string) string {
 	t.Helper()
 	code, body := postJSON(t, s, "/api/setup",
-		`{"shell_name":"S","admin_user":"a","password":"longenough","pool":"`+pool+`"}`, "")
+		`{"shell_name":"S","admin_user":"a","password":"Longenough1x","pool":"`+pool+`"}`, "")
 	if code != http.StatusOK {
 		t.Fatalf("setup: %d %s", code, body)
 	}
-	return loginToken(t, s, "a", "longenough")
+	return loginToken(t, s, "a", "Longenough1x")
 }
 
 // testCSR generates a P-256 key + CSR with CN=cn and returns the base64
@@ -271,7 +271,7 @@ func TestLoginCertGate(t *testing.T) {
 	cfg.TLS = boolPtr(true) // flip this Shell to TLS mode
 
 	// No cert -> 428 with the pairing hint.
-	code, body := postJSON(t, s, "/api/login", `{"user":"a","password":"longenough"}`, "")
+	code, body := postJSON(t, s, "/api/login", `{"user":"a","password":"Longenough1x"}`, "")
 	if code != http.StatusPreconditionRequired {
 		t.Fatalf("login without cert: want 428, got %d %s", code, body)
 	}
@@ -280,7 +280,7 @@ func TestLoginCertGate(t *testing.T) {
 	}
 	// The 428 is not a failed password: the rate-limit counter stays 0,
 	// so a cert'd browser can log in immediately after.
-	code, body = postCert(t, s, "POST", "/api/login", `{"user":"a","password":"longenough"}`, testSelfSigned(t))
+	code, body = postCert(t, s, "POST", "/api/login", `{"user":"a","password":"Longenough1x"}`, testSelfSigned(t))
 	if code != http.StatusOK {
 		t.Fatalf("login with cert: want 200, got %d %s", code, body)
 	}
@@ -318,12 +318,12 @@ func TestLoginRateLimit(t *testing.T) {
 		t.Fatal("429 without Retry-After")
 	}
 	// Even the CORRECT password is refused while locked.
-	if code, _ = postJSON(t, s, "/api/login", `{"user":"a","password":"longenough"}`, ""); code != http.StatusTooManyRequests {
+	if code, _ = postJSON(t, s, "/api/login", `{"user":"a","password":"Longenough1x"}`, ""); code != http.StatusTooManyRequests {
 		t.Fatalf("locked correct-password login: want 429, got %d", code)
 	}
 	// Window expires -> the lock clears and a success resets the count.
 	time.Sleep(200 * time.Millisecond)
-	if code, body := postJSON(t, s, "/api/login", `{"user":"a","password":"longenough"}`, ""); code != http.StatusOK {
+	if code, body := postJSON(t, s, "/api/login", `{"user":"a","password":"Longenough1x"}`, ""); code != http.StatusOK {
 		t.Fatalf("after lockout expiry: want 200, got %d %s", code, body)
 	}
 	// And the counter is clean: 3 more failures lock again, not 1.
@@ -353,7 +353,7 @@ func TestPairingFlow(t *testing.T) {
 
 	// The setup POST returns the pairing code once.
 	code, body := postJSON(t, s, "/api/setup",
-		`{"shell_name":"S","admin_user":"a","password":"longenough","pool":"`+pool+`"}`, "")
+		`{"shell_name":"S","admin_user":"a","password":"Longenough1x","pool":"`+pool+`"}`, "")
 	if code != http.StatusOK {
 		t.Fatalf("setup: %d %s", code, body)
 	}
@@ -376,7 +376,7 @@ func TestPairingFlow(t *testing.T) {
 		t.Fatal("GET /api/setup leaks the pairing code")
 	}
 
-	admin := loginToken(t, s, "a", "longenough")
+	admin := loginToken(t, s, "a", "Longenough1x")
 
 	// Wrong code (compare is case-insensitive, but wrong is wrong).
 	code, _ = postJSON(t, s, "/api/pairing", `{"code":"ZZZZZZZZ"}`, "")
