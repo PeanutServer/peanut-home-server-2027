@@ -5,7 +5,8 @@
 # The installer is a short questionnaire:
 #   1. name this Shell (the server where all backups are held)
 #   2. admin login + password (for the web dashboard)
-#   3. where backups are stored (local disk, SMB share, USB, VM folder)
+# Where backups are stored is NOT asked here: the web setup wizard
+# requires it on first sign-in (the dashboard walks through the pick).
 #
 # Non-interactive: set PEANUT_SHELL_NAME / PEANUT_ADMIN_USER /
 # PEANUT_ADMIN_PASS / PEANUT_DATA_DIR, or run with --yes (defaults).
@@ -85,6 +86,12 @@ install -m 0755 "$BIN_DIR/peanut.tmp"  "$BIN_DIR/peanut"
 install -m 0755 "$BIN_DIR/poolctl.tmp" "$BIN_DIR/poolctl"
 install -m 0755 "$BIN_DIR/peanut" /usr/local/bin/peanut
 rm -f "$BIN_DIR/peanutd.tmp" "$BIN_DIR/peanut.tmp" "$BIN_DIR/poolctl.tmp"
+# The plain-HTTP redirect (:80 -> https://:9465) binds a privileged port
+# while the daemon runs as the unprivileged $USER - grant the capability
+# on the binary. Best effort: on filesystems without xattr support the
+# daemon logs it and keeps serving the dashboard on :9465 regardless.
+setcap 'cap_net_bind_service=+ep' "$BIN_DIR/peanutd" 2>/dev/null \
+  || log "setcap unavailable - http://<server> won't redirect (dashboard: https://<server>:9465)"
 # the daemon (user $USER) may invoke the privileged helper without a
 # password - it is the wizard's root-only step (map a network drive)
 cat > /etc/sudoers.d/peanut <<EOF
@@ -96,57 +103,6 @@ command -v mount.cifs &>/dev/null || log "cifs-utils not installed - 'apt instal
 # mascot thumbnail for the web admin UI and desktop client
 install -d -m 0755 "$BIN_DIR/assets"
 install -m 0644 internal/api/mascot.png "$BIN_DIR/assets/mascot.png"
-
-# ---------------------------------------------------------------
-# storage candidates: local disk, network shares, USB, VM folders
-# ---------------------------------------------------------------
-declare -a CAND_PATH=()
-declare -a CAND_LABEL=()
-add_cand() { # path label
-  local p
-  for p in ${CAND_PATH[@]+"${CAND_PATH[@]}"}; do [ "$p" = "$1" ] && return; done
-  CAND_PATH+=("$1"); CAND_LABEL+=("$2")
-}
-
-add_cand "/var/lib/peanut" "system disk (default)"
-
-# mounted, non-system filesystems
-while read -r dev mnt fstype; do
-  case "$mnt" in
-    /|/boot|/boot/*|/snap*|/var/snap*|/dev/*|/sys/*|/proc/*|/run/lock|/run/credentials*|/var/lib/snapd*) continue ;;
-  esac
-  case "$fstype" in
-    squashfs|tmpfs|devtmpfs|overlay|proc|sysfs|cgroup*|mqueue|hugetlbfs|debugfs|tracefs|securityfs|pstore|autofs|binfmt_misc|rpc_pipefs|nsfs) continue ;;
-  esac
-  [ -d "$mnt" ] || continue # skip bind-mounted files (/etc/hosts etc.)
-  label="disk ($fstype)"
-  case "$fstype" in
-    cifs|smb*)     label="network share ($fstype)" ;;
-    nfs4|nfs3|nfs) label="network share ($fstype)" ;;
-    vboxsf|vmhgfs) label="VM shared folder" ;;
-    ntfs3|ntfs|exfat) label="Windows-formatted (USB?)" ;;
-    vfat)          label="FAT32 (USB?)" ;;
-  esac
-  add_cand "$mnt" "$label"
-done < <(awk 'NF>=3 {print $1" "$2" "$3}' /proc/mounts)
-
-# unmounted disks with a filesystem
-if command -v lsblk &>/dev/null; then
-  while read -r name size fstype; do
-    [ -n "${fstype:-}" ] || continue
-    [ "$fstype" = "iso9660" ] && continue
-    add_cand "/dev/$name" "$size $fstype (unmounted)"
-  done < <(lsblk -dnbo NAME,SIZE,FSTYPE 2>/dev/null)
-fi
-
-# ZFS: use rpool/peanut if it exists, create it if ZFS is on the host
-if command -v zfs &>/dev/null; then
-  if zfs list -H -o name 2>/dev/null | grep -q '^rpool/peanut$'; then
-    add_cand "$(zfs get -H -o value mountpoint rpool/peanut)" "ZFS dataset rpool/peanut (checksums + snapshots)"
-  elif zfs create -o quota=0 rpool/peanut 2>/dev/null; then
-    add_cand "$(zfs get -H -o value mountpoint rpool/peanut)" "ZFS dataset rpool/peanut (checksums + snapshots, just created)"
-  fi
-fi
 
 # ---------------------------------------------------------------
 # the questionnaire
@@ -184,23 +140,6 @@ if [ "$YES" = "0" ] && [ -t 0 ]; then
     break
   done
   ADMIN_PASS="$P1"
-  echo
-  echo "Where should this Shell hold backups? Storage is independent - a"
-  echo "local disk, an SMB share, a USB drive, or a VM shared folder all"
-  echo "work; the engine adapts to the filesystem underneath."
-  echo
-  for i in "${!CAND_PATH[@]}"; do
-    printf "  %d. %-30s %s\n" "$((i+1))" "${CAND_PATH[$i]}" "${CAND_LABEL[$i]}"
-  done
-  echo
-  read -r -p "Pick a number (or type any path): [1] " ans
-  if [ -n "$ans" ]; then
-    if [[ "$ans" =~ ^[0-9]+$ ]] && [ "$ans" -ge 1 ] && [ "$ans" -le ${#CAND_PATH[@]} ]; then
-      DATA_DIR="${CAND_PATH[$((ans-1))]}"
-    else
-      DATA_DIR="$ans"
-    fi
-  fi
 fi
 
 [ -n "$DATA_DIR" ] || DATA_DIR="/var/lib/peanut"
@@ -277,6 +216,7 @@ ExecStart=/opt/peanut/peanutd --config /etc/peanut/peanut.toml
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=true
+AmbientCapabilities=CAP_NET_BIND_SERVICE
 PrivateTmp=true
 
 [Install]
@@ -320,8 +260,32 @@ done
 [ -n "$ok" ] || { echo "health check failed:"
   journalctl -u peanutd -n 20 --no-pager 2>/dev/null || tail -20 /var/log/peanutd.log; exit 1; }
 
+# The address a person at another machine will type: the primary IPv4
+# of the default route. Fall back to hostname -I, then to the hostname.
+# The "|| true" guards matter: under set -euo pipefail a missing ip
+# (sudo's restricted secure_path) would otherwise kill the script
+# silently right here - the "installer just dies" moment.
+IP="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src"){print $(i+1); exit}}' || true)"
+[ -n "$IP" ] || IP="$(hostname -I 2>/dev/null | awk '{print $1}' || true)"
+[ -n "$IP" ] || IP="$(hostname)"
+
 echo
-echo "Shell \"$SHELL_NAME\" is up."
-echo "  dashboard : https://$(hostname):9465  (login: $ADMIN_USER)"
-echo "  pool at   : $DATA_DIR  (dashboard has a folder browser to add more)"
-echo "  add a nut : on any machine, run  peanut enroll"
+echo "=============================================================="
+echo "  Peanut Home Server is installed and running."
+echo "=============================================================="
+echo
+echo "  Shell name : $SHELL_NAME"
+echo "  Login      : $ADMIN_USER  (the password you just set)"
+echo
+echo "  TO BEGIN SETUP, open this address in a browser on your network:"
+echo
+echo "      https://$IP:9465"
+echo
+echo "  - Your browser will warn about the self-signed certificate;"
+echo "    that is expected - choose Advanced/Continue to proceed."
+echo "  - The web wizard then asks where backups live (the storage"
+echo "    pool) and finishes the setup for you."
+echo "  - Typing http://$IP also works - it redirects to the dashboard."
+echo
+echo "  Add a nut: on any machine, run  peanut enroll"
+echo

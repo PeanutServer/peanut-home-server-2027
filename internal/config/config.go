@@ -48,6 +48,10 @@ type Config struct {
 	Beacon bool `toml:"beacon"`
 	// BeaconPort is the beacon's UDP port.
 	BeaconPort int `toml:"beacon_port"`
+	// RedirectAddr is the plain-HTTP listener that bounces http://
+	// traffic to the TLS dashboard (e.g. ":80"). "none"/"off" or an
+	// empty-after-normalize value disables it.
+	RedirectAddr string `toml:"redirect_addr"`
 }
 
 func Default() *Config {
@@ -60,6 +64,7 @@ func Default() *Config {
 		HighWaterMark: 0.9,
 		HelperPath:    "/opt/peanut/poolctl",
 		Beacon:        true,
+		RedirectAddr:  ":80",
 		BeaconPort:    9466,
 	}
 }
@@ -126,6 +131,12 @@ func (c *Config) normalize() *Config {
 	}
 	if c.HighWaterMark <= 0 {
 		c.HighWaterMark = d.HighWaterMark
+	}
+	if c.RedirectAddr == "" {
+		c.RedirectAddr = d.RedirectAddr
+	}
+	if c.RedirectAddr == "none" || c.RedirectAddr == "off" {
+		c.RedirectAddr = ""
 	}
 	if c.ShellName == "" {
 		c.ShellName = "PeanutServer2027"

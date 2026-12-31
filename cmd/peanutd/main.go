@@ -6,6 +6,7 @@ import (
 	"io"
 	"log"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"strconv"
@@ -87,6 +88,22 @@ func main() {
 			_ = beacon.Send(beacon.BackupFrame(cfg.ShellName, nut, nonce, apiPort), beacon.BroadcastAddrs())
 		}, 30*time.Second, time.Now, beaconStop)
 		log.Println("schedule: nudging nuts that lapse a backup window (D7 fallback)")
+	}
+
+	// Plain-HTTP companion listener: bounces http://traffic to the
+	// TLS dashboard so typing the server address works. Best effort -
+	// binding :80 as an unprivileged user needs capability help (the
+	// installer grants it); a failure here is logged, never fatal.
+	if cfg.RedirectAddr != "" {
+		go func() {
+			ln, err := net.Listen("tcp", cfg.RedirectAddr)
+			if err != nil {
+				log.Printf("redirect: %s unavailable (%v) - dashboard stays on https://:%d", cfg.RedirectAddr, err, apiPort)
+				return
+			}
+			log.Printf("redirect: http://%s -> https://...:%d", cfg.RedirectAddr, apiPort)
+			_ = (&http.Server{Handler: api.RedirectHandler(apiPort), ReadHeaderTimeout: 5 * time.Second}).Serve(ln)
+		}()
 	}
 
 	sig := make(chan os.Signal, 1)
