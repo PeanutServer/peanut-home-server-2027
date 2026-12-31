@@ -518,6 +518,15 @@ centralized management, and complete bare-metal recovery over the LAN.
   2369883->2370364, health green, exit 0). Suite still 77 green;
   fingerprint scan clean. Pre-change binaries backed up at
   /var/backups/peanut-pre-selftestbar-20261231-135009.
+- 2026-12-31: the completion banner showed "localhost"/127.0.0.1 on
+  machines where the old IP chain failed (missing ip(8), or hostname -I
+  listing loopback first) - nobody reaches the Shell from there.
+  Detection rewritten: loopback refused at every step; chain =
+  default-route src -> first global IPv4 on a real interface (docker/
+  veth/br- filtered; ip(8) probed in /sbin explicitly since sudo's PATH
+  may hide it) -> hostname -I non-loopback -> hostname last resort.
+  Six-case shim matrix under set -euo pipefail + live run all correct
+  (bec06f9).
 
 ## Files
 
