@@ -113,6 +113,11 @@ internal/fsinfo/   storage-mount detection (SQLite journal-mode choice)
 internal/helper/   runs cmd/poolctl (the privileged helper)
 ```
 
+## License
+
+Proprietary. See [LICENSE](LICENSE); third-party component licenses are in
+[THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt).
+
 ## Development
 
 ```bash
