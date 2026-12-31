@@ -255,6 +255,10 @@
           <button class="ghost" style="margin:0 0 0 6px;padding:3px 10px;font-size:13px" onclick="regenPairCode()">New code</button>
           <span id="s-pairmsg" style="display:block;color:var(--dim);font-size:12px;margin-top:4px"></span>
         </span>
+        <span class="k">Updates</span><span>
+          <span id="s-upd" style="font-size:13px;color:var(--dim)">not checked yet</span>
+          <button class="ghost" style="margin:0 0 0 10px;padding:3px 10px;font-size:13px" onclick="checkUpdates()">Check for updates</button>
+        </span>
       </div>
       <div class="msg" id="s-msg"></div>
       <button onclick="saveSettings()">Save settings</button>
@@ -405,6 +409,23 @@ async function regenPairCode(){
   }else $("s-pairmsg").textContent=r.body.error||"not available";
 }
 
+async function checkUpdates(){
+  const el=$("s-upd");
+  el.style.color="var(--dim)";
+  el.textContent="checking\u2026";
+  const r=await api("/api/updates");
+  if(r.code!==200){el.textContent="check failed: "+(r.body.error||("HTTP "+r.code));return}
+  const b=r.body;
+  if(b.error){el.textContent="check failed: "+b.error;return}
+  if(!b.commit_known){el.textContent="v"+b.version+" \u2014 built outside git, cannot compare upstream";el.style.color="var(--warn)";return}
+  if(b.update_available){
+    el.innerHTML="update available: <b>"+esc(b.latest.commit.slice(0,7))+"</b> ("+esc(b.latest.date||"")+") \u2014 run <b>git pull &amp;&amp; sudo bash install.sh</b>"+(b.build_dir?" in "+esc(b.build_dir):"");
+    el.style.color="var(--warn)";
+  }else{
+    el.textContent="up to date \u2014 v"+b.version+", "+esc(b.commit);
+    el.style.color="var(--ok)";
+  }
+}
 async function saveSettings(){
   const body={high_water_mark:parseFloat($("s-hwm").value),beacon:$("s-beacon").checked,
     beacon_port:parseInt($("s-bport").value,10)};

@@ -548,6 +548,19 @@ centralized management, and complete bare-metal recovery over the LAN.
   active service on re-run so unit/binary changes land. Verified live:
   peanutd runs as root, browse into a 700 dir owned by uid 1234 lists
   contents, health ok.
+- 2026-12-31: UPDATE-CHECK BUTTON SHIPPED (user: the git-pull update
+  procedure is "clunky"; add a check-for-updates button to the web
+  admin). install.sh now stamps the git commit + source dir into the
+  binaries via -ldflags -X (internal/config buildCommit/buildDir;
+  "unknown" when built outside git). New admin-gated GET /api/updates
+  polls the GitHub head-commit API for PeanutServer/peanut-home-server-
+  2027 (5-minute cache so button-mashing cannot burn the unauth 60/hr
+  rate limit) and reports version/commit/latest/update_available.
+  Settings card gains an Updates row with a "Check for updates"
+  button: up-to-date (green), update-available with the exact command
+  to run, or an unstamped-build warning. updateAvailable() is a pure
+  prefix comparison (unit-tested); the endpoint is tested against a
+  stubbed GitHub.
 
 ## Files
 

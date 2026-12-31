@@ -263,6 +263,66 @@ func (s *Server) authNut(r *http.Request) (machineID string, admin bool, ok bool
 	return id, false, true
 }
 
+// githubCommitsURL is the upstream head-commit endpoint the update
+// check polls. A package variable so tests can point it at a stub.
+var githubCommitsURL = "https://api.github.com/repos/PeanutServer/peanut-home-server-2027/commits/main"
+
+type ghCommit struct {
+	SHA    string `json:"sha"`
+	Commit struct {
+		Committer struct {
+			Date string `json:"date"`
+		} `json:"committer"`
+	} `json:"commit"`
+}
+
+// updateAvailable reports whether the build's (short) commit differs
+// from the upstream head: a prefix match means the running build IS
+// (or is newer than) upstream's head. An unstamped build ("unknown")
+// can never claim an update - there is nothing to compare.
+func updateAvailable(commit, upstream string) bool {
+	if commit == "" || commit == "unknown" || upstream == "" {
+		return false
+	}
+	return !strings.HasPrefix(upstream, commit)
+}
+
+func (s *Server) checkForUpdates() map[string]any {
+	commit := s.cfg.CommitSHA()
+	body := map[string]any{
+		"version":      s.cfg.Version(),
+		"commit":       commit,
+		"build_dir":    s.cfg.BuildDir(),
+		"commit_known": commit != "" && commit != "unknown",
+		"checked_at":   time.Now().UTC().Format(time.RFC3339),
+	}
+	client := &http.Client{Timeout: 10 * time.Second}
+	req, err := http.NewRequest(http.MethodGet, githubCommitsURL, nil)
+	if err != nil {
+		body["error"] = err.Error()
+		return body
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	resp, err := client.Do(req)
+	if err != nil {
+		body["error"] = "github unreachable: " + err.Error()
+		return body
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		body["error"] = fmt.Sprintf("github returned %s (rate-limited?)", resp.Status)
+		return body
+	}
+	var gh ghCommit
+	if err := json.NewDecoder(resp.Body).Decode(&gh); err != nil {
+		body["error"] = "unreadable github response: " + err.Error()
+		return body
+	}
+	body["latest"] = map[string]any{"commit": gh.SHA, "date": gh.Commit.Committer.Date}
+	body["update_available"] = updateAvailable(commit, gh.SHA)
+	return body
+}
+
 func (s *Server) routes() {
 	s.mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		// The web admin UI (login + setup wizard + dashboard). Public:
@@ -438,6 +498,36 @@ func (s *Server) routes() {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": res.OK, "message": res.Message, "error": res.Error})
+	})
+
+	// GET /api/updates: compare the build's git commit against the
+	// upstream repository's latest main commit, so the admin can see
+	// at a glance whether "git pull && sudo bash install.sh" is owed.
+	// Admin-gated like settings; the GitHub answer is cached for five
+	// minutes so an impatient button-mash cannot burn the
+	// unauthenticated API's 60-requests/hour rate limit.
+	var (
+		updMu   sync.Mutex
+		updAt   time.Time
+		updBody map[string]any
+	)
+	s.mux.HandleFunc("/api/updates", func(w http.ResponseWriter, r *http.Request) {
+		if !s.isAdmin(r) {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "not logged in"})
+			return
+		}
+		updMu.Lock()
+		cached, fresh := updBody, time.Since(updAt) < 5*time.Minute
+		updMu.Unlock()
+		if fresh && cached != nil {
+			writeJSON(w, http.StatusOK, cached)
+			return
+		}
+		body := s.checkForUpdates()
+		updMu.Lock()
+		updAt, updBody = time.Now(), body
+		updMu.Unlock()
+		writeJSON(w, http.StatusOK, body)
 	})
 
 	s.mux.HandleFunc("/api/settings", func(w http.ResponseWriter, r *http.Request) {

@@ -77,9 +77,15 @@ if go_unusable; then
   trap 'rm -rf "$TMPGO"' EXIT
 fi
 cd "$SRC_DIR"
-go build -trimpath -ldflags "-s -w" -o "$BIN_DIR/peanutd.tmp" ./cmd/peanutd
-go build -trimpath -ldflags "-s -w" -o "$BIN_DIR/peanut.tmp"   ./cmd/peanut
-go build -trimpath -ldflags "-s -w" -o "$BIN_DIR/poolctl.tmp" ./cmd/poolctl
+# Stamp the commit + source dir into the binaries: the web admin's
+# "Check for updates" button compares buildCommit against upstream's
+# head. Built outside git -> "unknown" -> the button says so.
+GIT_SHA="$(git -C "$SRC_DIR" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+MOD="$(sed -n 's/^module //p' go.mod | head -1)"
+LDFLAGS="-s -w -X $MOD/internal/config.buildCommit=$GIT_SHA -X \"$MOD/internal/config.buildDir=$SRC_DIR\""
+go build -trimpath -ldflags "$LDFLAGS" -o "$BIN_DIR/peanutd.tmp" ./cmd/peanutd
+go build -trimpath -ldflags "$LDFLAGS" -o "$BIN_DIR/peanut.tmp"   ./cmd/peanut
+go build -trimpath -ldflags "$LDFLAGS" -o "$BIN_DIR/poolctl.tmp" ./cmd/poolctl
 mkdir -p /usr/local/bin
 install -m 0755 "$BIN_DIR/peanutd.tmp" "$BIN_DIR/peanutd"
 install -m 0755 "$BIN_DIR/peanut.tmp"  "$BIN_DIR/peanut"
