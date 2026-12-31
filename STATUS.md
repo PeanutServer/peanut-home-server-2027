@@ -535,6 +535,19 @@ centralized management, and complete bare-metal recovery over the LAN.
   blue-slate ink, softened blue-gray borders; pea green deepened for
   contrast on white; ok/rot/new pills and the rotten label re-tinted
   for the light theme. Verified served CSS on the dev box (6c12679).
+- 2026-12-31: three user-reported fixes: (1) removed the tiny mascot
+  icon from wizard step 2; (2) the final button now reads "Start this
+  Peanut Shell"; (3) the daemon ran unprivileged as "peanut" on all
+  three paths (systemd User=, s6 s6-setuidgid, fallback su) so the web
+  folder browser hit permission denied inside /home/otheruser (700) and
+  mapping drives (mount) would fail too - the daemon now runs as root
+  everywhere: repo unit lost User=/Group=/ProtectHome=, install.sh's
+  embedded unit and fallback path run as root, and the s6 branch strips
+  s6-setuidgid from BOTH the /etc source and the /run/service copy the
+  live svscan executes (idempotent). systemd branch now restarts an
+  active service on re-run so unit/binary changes land. Verified live:
+  peanutd runs as root, browse into a 700 dir owned by uid 1234 lists
+  contents, health ok.
 
 ## Files
 

@@ -7,14 +7,13 @@ Wants=network-online.target
 ExecStart=/opt/peanut/peanutd --config /etc/peanut/peanut.toml
 Restart=always
 RestartSec=5
-User=peanut
-Group=peanut
+# Root on purpose: the web folder browser must see every user's home
+# (/home/*) and mapping network drives (mount) needs root.
 StateDirectory=peanut
 RuntimeDirectory=peanut
 # hardening
 NoNewPrivileges=true
 ProtectSystem=full
-ProtectHome=true
 ReadWritePaths=/var/lib/peanut
 PrivateTmp=true
 

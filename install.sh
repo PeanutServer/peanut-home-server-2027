@@ -210,8 +210,8 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-User=peanut
-Group=peanut
+# Root on purpose: the web folder browser must see every user's home
+# (/home/*) and mapping network drives (mount) needs root.
 ExecStart=/opt/peanut/peanutd --config /etc/peanut/peanut.toml
 Restart=on-failure
 RestartSec=5
@@ -224,7 +224,13 @@ WantedBy=multi-user.target
 EOF
 if [ -d /run/systemd/system ]; then
   systemctl daemon-reload
-  systemctl enable --now peanutd
+  # enable --now is a no-op on an already-active service: restart so a
+  # re-run picks up the new unit (root) and the freshly built binaries.
+  if systemctl is-active --quiet peanutd; then
+    systemctl restart peanutd
+  else
+    systemctl enable --now peanutd
+  fi
   sleep 1
   systemctl is-active --quiet peanutd
 elif [ -x /command/s6-svscanctl ] && [ -d /etc/s6-overlay/s6-rc.d/peanut ]; then
@@ -234,6 +240,17 @@ elif [ -x /command/s6-svscanctl ] && [ -d /etc/s6-overlay/s6-rc.d/peanut ]; then
   log "s6-overlay detected - handing peanutd to s6-rc"
   touch /var/log/peanutd.log
   chown $USER:$USER /var/log/peanutd.log
+  # The daemon must run as root: the web folder browser has to see every
+  # user's home and mapping network drives (mount) needs root. The baked-in
+  # run script drops to the "peanut" user - undo that (idempotent).
+  # Both copies matter: the /etc source is what future container boots
+  # scan, the /run/service copy is what the RUNNING s6-svscan executes.
+  for RUNSVC in /etc/s6-overlay/s6-rc.d/peanut/run /run/service/peanut/run; do
+    if [ -f "$RUNSVC" ] && grep -q "s6-setuidgid" "$RUNSVC"; then
+      sed -i 's/exec s6-setuidgid [^ ]* /exec /' "$RUNSVC"
+      log "run script ($RUNSVC) now runs peanutd as root"
+    fi
+  done
   /command/s6-svscanctl -a /run/service || true
   sleep 2
   if [ ! -e /run/service/peanut/supervise ]; then
@@ -255,7 +272,7 @@ elif [ -x /command/s6-svscanctl ] && [ -d /etc/s6-overlay/s6-rc.d/peanut ]; then
         up*) ;;
         *)  # "supervisor not listening" quirk: killing the pid makes
             # svscan respawn it with the new binary
-            pid=$(pgrep -u "$USER" -x peanutd | head -1 || true)
+            pid=$(pgrep -x peanutd | head -1 || true)
             [ -n "$pid" ] && kill "$pid" 2>/dev/null || true
             ;;
       esac
@@ -270,7 +287,8 @@ else
   log "no systemd, no s6 (plain container?) - starting peanutd directly"
   touch /var/log/peanutd.log
   chown $USER:$USER /var/log/peanutd.log
-  su -s /bin/sh $USER -c "cd / && setsid nohup $BIN_DIR/peanutd --config $CONF_DIR/peanut.toml </dev/null >>/var/log/peanutd.log 2>&1 &"
+  # as root, like the systemd and s6 paths: browse /home/* and mount.
+  setsid nohup $BIN_DIR/peanutd --config $CONF_DIR/peanut.toml </dev/null >>/var/log/peanutd.log 2>&1 &
   sleep 1
 fi
 
