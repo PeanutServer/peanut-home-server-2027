@@ -12,15 +12,19 @@
 # PEANUT_ADMIN_PASS / PEANUT_DATA_DIR, or run with --yes (defaults).
 set -euo pipefail
 
-# git's dubious-ownership check compares the repo owner against the
-# running user - and trusts the repo when SUDO_UID (whoever sudo'd into
-# this shell) matches. The daemon is not started through sudo, so
-# SUDO_UID is absent here: root gets exit 128 from every git command,
-# which also breaks go build's VCS stamping. Declare all repos safe for
-# the duration of this script instead.
-export GIT_CONFIG_COUNT=1
-export GIT_CONFIG_KEY_0=***
-export GIT_CONFIG_VALUE_0='*'
+# git's dubious-ownership check rejects a repo whose owner is not the
+# running user, trusting it only when SUDO_UID - whoever sudo'd into
+# the shell - matches. The daemon, cron and the self-updater run as
+# root without SUDO_UID, so every git call dies with exit 128 on a
+# user-owned tree (this also killed go build's VCS stamping). Trust
+# every repo for root globally: any git run as root reads this file no
+# matter how it was started.
+if [ "$(id -u)" = 0 ]; then
+	touch /root/.gitconfig
+	if ! grep -q '^\[safe\]' /root/.gitconfig; then
+		printf '\n[safe]\n\tdirectory = *\n' >> /root/.gitconfig
+	fi
+fi
 
 BIN_DIR=/opt/peanut
 CONF_DIR=/etc/peanut
@@ -119,9 +123,9 @@ else
   # CGO off => a static binary, matching the bundled dist/ builds and free of
   # any libc-version dependency on the target (modernc sqlite is pure Go).
   export CGO_ENABLED=0
-  go build -trimpath -ldflags "$LDFLAGS" -o "$BIN_DIR/peanutd.tmp" ./cmd/peanutd
-  go build -trimpath -ldflags "$LDFLAGS" -o "$BIN_DIR/peanut.tmp"   ./cmd/peanut
-  go build -trimpath -ldflags "$LDFLAGS" -o "$BIN_DIR/poolctl.tmp" ./cmd/poolctl
+  go build -buildvcs=false -trimpath -ldflags "$LDFLAGS" -o "$BIN_DIR/peanutd.tmp" ./cmd/peanutd
+  go build -buildvcs=false -trimpath -ldflags "$LDFLAGS" -o "$BIN_DIR/peanut.tmp"   ./cmd/peanut
+  go build -buildvcs=false -trimpath -ldflags "$LDFLAGS" -o "$BIN_DIR/poolctl.tmp" ./cmd/poolctl
 fi
 mkdir -p /usr/local/bin
 install -m 0755 "$BIN_DIR/peanutd.tmp" "$BIN_DIR/peanutd"

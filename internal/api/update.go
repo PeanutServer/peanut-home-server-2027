@@ -45,16 +45,6 @@ exec >>"${PEANUT_LOG:-/tmp/peanut-update.log}" 2>&1
 log(){ echo "[peanut-update $(date -u +%FT%TZ)] $*"; }
 marker(){ printf '{"phase":"done","ok":%s,"commit":"%s","error":"%s","at":"%s"}\n' "$1" "$2" "$3" "$(date -u +%FT%TZ)" > "$RES"; }
 fail(){ log "FAILED: $1"; marker false "" "$1"; exit 1; }
-# git's dubious-ownership check compares the repo owner against the
-# running user - and trusts the repo when SUDO_UID (whoever sudo'd into
-# this shell) matches. The daemon is not started through sudo, so
-# SUDO_UID is absent here: root gets exit 128 from every git command,
-# which also breaks go build's VCS stamping. Declare all repos safe for
-# the duration of this script instead.
-export GIT_CONFIG_COUNT=1
-export GIT_CONFIG_KEY_0=***
-export GIT_CONFIG_VALUE_0='*'
-
 run_install(){ # $1 = source tree. Stock installs run the daemon as root;
                # fall back to passwordless sudo when it runs as someone else.
   if [ "$(id -u)" = 0 ]; then
@@ -69,7 +59,7 @@ if [ -n "$REPO" ] && [ -f "$REPO/install.sh" ] && [ -d "$REPO/.git" ]; then
   git -c safe.directory="$REPO" -C "$REPO" pull --ff-only origin main || fail "git pull failed - offline, or the tree has local commits; see this log"
   log "running install.sh from $REPO"
   run_install "$REPO" || fail "install.sh failed - see this log"
-  NEW=$(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || echo unknown)
+  NEW=$(git -c safe.directory="$REPO" -C "$REPO" rev-parse --short HEAD 2>/dev/null || echo unknown)
 else
   T=$(mktemp -d) || fail "mktemp failed"
   log "downloading main tarball from GitHub"
