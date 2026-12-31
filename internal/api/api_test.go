@@ -237,6 +237,11 @@ func TestMascotAndWebUI(t *testing.T) {
 	if code != http.StatusOK || !strings.Contains(body, "Peanut Shell") || !strings.Contains(body, "/api/mascot") {
 		t.Fatalf("web ui: %d, mascot referenced? %v", code, strings.Contains(body, "/api/mascot"))
 	}
+	// The add-drive control names the pool and ships a directory browser
+	// (browse OR type a location).
+	if !strings.Contains(body, "Add to your storage pool") || !strings.Contains(body, "browseDriveDirs") {
+		t.Fatalf("web ui: add-to-pool button or drive browser missing")
+	}
 }
 
 var _ = bytes.NewReader

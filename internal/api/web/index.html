@@ -293,10 +293,12 @@
         every drive is at its limit, new backups are refused.
       </div>
       <div id="s-drives"></div>
-      <div style="display:flex;gap:8px;margin:8px 0;align-items:center">
+      <div style="display:flex;gap:8px;margin:8px 0;align-items:center;flex-wrap:wrap">
         <input type="text" id="s-newdrive" placeholder="/mnt/newdrive" style="flex:1;max-width:340px;margin:0">
-        <button class="ghost" style="margin:0" onclick="addDriveRow()">Add drive</button>
+        <button class="ghost" style="margin:0" onclick="browseDriveDirs()">Browse…</button>
+        <button class="ghost" style="margin:0" onclick="addDriveRow()">Add to your storage pool</button>
       </div>
+      <div id="drive-dirs" class="dirs hidden"></div>
       <div class="msg" id="s-msg"></div>
       <button onclick="saveSettings()">Save settings</button>
       <button class="ghost" onclick="logout()">Log out</button>
@@ -584,6 +586,27 @@ function addDriveRow(){
   sDrives.push({path:v,limit_gb:0,online:true,fs_free:0,fs_total:0,used_bytes:0});
   $("s-newdrive").value="";
   renderDrives();
+}
+
+// Browse the Shell's filesystem for a new pool drive — the same endpoint
+// the setup wizard's pool picker uses. Clicking a folder fills the path
+// box and descends into it; "up" goes back one level. Typing the path
+// works too.
+let driveBrowsePath="/";
+async function browseDriveDirs(path){
+  const p=path||driveBrowsePath||"/";
+  driveBrowsePath=p;
+  const r=await api("/api/pool/browse?path="+encodeURIComponent(p));
+  const box=$("drive-dirs");
+  if(r.code!==200){box.innerHTML="<div>"+esc(r.body.error||"cannot read")+"</div>";box.classList.remove("hidden");return}
+  let rows=r.body.dirs.map(d=>{
+    const free=d.total>0?GB(d.free)+" free of "+GB(d.total):"";
+    return `<div onclick='browseDriveDirs(${JSON.stringify(d.path)});$("s-newdrive").value=${JSON.stringify(d.path)}'
+      ><img class="rowicon" src="/api/mascot" alt="">${esc(d.path)}<span class="free">${free}</span></div>`;
+  });
+  if(r.body.parent)rows.unshift(`<div onclick='browseDriveDirs(${JSON.stringify(r.body.parent)});$("s-newdrive").value=${JSON.stringify(r.body.parent)}'><img class="rowicon" src="/api/mascot" alt="">\u2b06 up</div>`);
+  box.innerHTML=rows.join("")||"<div>(no subfolders)</div>";
+  box.classList.remove("hidden");
 }
 function removeDrive(i){
   const d=sDrives[i];

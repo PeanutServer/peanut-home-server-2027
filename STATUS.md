@@ -2,6 +2,38 @@
 
 Source of truth for the project. Read FIRST after any crash/compaction.
 
+## STATUS: ACTIVE (2026-12-31) - v0.5.3 + add-drive browse flow - 95 tests
+
+Settings drive-management UX (user request): the "Add drive" button now
+reads "Add to your storage pool", and a "Browse..." button next to the
+path input opens an inline directory browser (the same GET
+/api/pool/browse the setup wizard uses) - clicking a folder fills the
+path box and descends into it, "up" goes back one level; typing the
+path still works. New browseDriveDirs() mirrors browsePool() and
+renders into #drive-dirs. TestMascotAndWebUI pins the new label +
+wiring (no new test function; suite stays 95).
+
+- Verified on a throwaway shell (repro, :9565): browse -> click a
+  folder -> path fills -> add -> set a 10 GB limit -> save ->
+  /api/settings persists the drive with limit_gb=10, and
+  /api/health reports pool_capacity_bytes = exactly 10 GiB
+  (min(limit, fs)) - the overview usage bar measures against the
+  limit instead of the whole drive. A drive the daemon cannot
+  write to surfaces the server's error in #s-msg ("drives: mkdir
+  ...: permission denied") instead of failing silently.
+- Deployed 2026-12-31: dist rebuilt both arches (peanutd sha
+  2f2306219c539e99), old binaries backed up
+  (peanut/peanutd/poolctl.bak-20261231-234335), swapped via
+  .new+mv (the running binary is "Text file busy" for a direct cp),
+  /command/s6-svc -r /run/service/peanut. Live click-through:
+  Browse... lists /, clicking /var fills the box and descends.
+  Live config untouched (test drives only on the repro shell).
+- Pitfalls hit: /api/login takes {"user": ...} NOT {"username": ...}
+  - the earlier "wrong login or password" was a probe bug; the live
+  password was valid all along. s6-svc is NOT on the hermes shell
+  PATH - it lives at /command/s6-svc. pkill -f matched its own
+  shell; use the [b]racket trick.
+
 ## STATUS: ACTIVE (2026-12-31) - v0.5.3 - storage pool drive limits - 95 tests
 
 The storage pool is now a LIST of drives, each with its own GB limit or
