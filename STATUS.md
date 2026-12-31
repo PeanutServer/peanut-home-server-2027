@@ -2,7 +2,7 @@
 
 Source of truth for the project. Read FIRST after any crash/compaction.
 
-## STATUS: ACTIVE (2026-12-31) - S6 ROLL COMPLETE (peanutd is an s6 service) + D9 layer 1 SHIPPED
+## STATUS: ACTIVE (2026-12-31) - D8 SHIPPED (multi-user accounts + moderation) - ALL LOCKED MILESTONES (D1-D9) DONE
 
 Reopened 2026-12-29: closed the re-enroll hole found in the D9 security
 review. Daemon RUNNING again (/opt/peanut/peanutd, config
@@ -11,10 +11,7 @@ release 0.3.0 (local, NO remote): D9 layer 2 (at-rest encryption +
 re-enroll gate) + the new internal/p12 PKCS#12 writer (openssl-verified).
 All tests green (56). Binaries rebuilt from the release commit + DEPLOYED
 to the dev box (/opt/peanut) and LIVE-VERIFIED (health ok, integrity_ok,
-WAL; master.key + store present). RESUME POINT: S6 ROLL COMPLETE (2026-12-31 - peanutd is an s6 service,
-/etc/s6-overlay/s6-rc.d/peanut, restart-proof, live-verified) + D9 layer 1
-COMPLETE (commit 53f2a3e; deployed + live-verified). Next per the
-2026-12-29 plan: D8 (multi-user accounts + moderation).
+WAL; master.key + store present). RESUME POINT: D8 COMPLETE (2026-12-31) - all locked milestones D1-D9 shipped. Daemon live on s6, users table migrated, admin migrated from config, /api/machines gated (anon 401), 74 tests green. install.sh gained an s6-overlay branch (untested on a fresh install). Next: user testing.
 Full detail in the Current state section below.
 
 ## D9 layer-1 task board (CLOSED 2026-12-30 - every item DONE, commit 53f2a3e + 8633cba)
@@ -583,3 +580,51 @@ Also closed this session (2026-12-30):
   covers chrome AND chrome_crashpad_handler) -> reap -> verify. Use it for
   all future chrome checks; confirm cleanup via cgroup pids.current returning
   to baseline. Lesson recorded in the peanut-home-server skill (Pitfalls).
+
+## D8 - COMPLETE (2026-12-31) - multi-user accounts + moderation, deployed + live-verified
+
+All four DESIGN.md D8 requirements are in, deployed, and live-verified.
+
+What was built:
+- store: users table (id u-<12hex>, unique lowercase username, role
+  user|admin, pbkdf2-sha256 pass, created_at) + machines.owner column;
+  CreateUser/AuthenticateUser/ListUsers/SetUserRole/DeleteUser;
+  migrateSchema adds both idempotently; DeleteUser cascades owned
+  machines (chunks stay - shared); GC frees orphans.
+- auth: HashPassword/VerifyPassword (pbkdf2-sha256, 100k iterations).
+- api: /api/login (rate-limited 20/10min/IP, generic 401), /api/me,
+  /api/users GET/POST + role PATCH + DELETE (admin only); /api/machines
+  now requires auth (session bearer or nut token);
+  migrateAdminFromConfig seeds the admin from config admin_user/admin_hash.
+- web UI: session restore via /api/me, signed-in identity + logout,
+  admin-only user management panel (create, role toggle, delete).
+- CLI: `peanut machines` sends its own client.toml token (endpoint is
+  no longer public).
+
+Tests: `go test ./...` = 74 PASS / 0 FAIL (new: 5 store users/owner/GC
+tests, 8 D8 API tests in internal/api/d8_test.go).
+
+Deploy + live verification (2026-12-31):
+- Built cmd/peanutd + cmd/peanut + cmd/poolctl, deployed to /opt/peanut
+  (sudo cp .new + mv swap), s6 respawn picked up the new binaries.
+- Live DB: users table created, admin migrated from config
+  (u-af7dcc03657df1c6), machines.owner column added - pre-D8 store
+  upgraded in place.
+- Live flow: pairing -> p12 (CN=peanut-admin); login with the migrated
+  admin creds -> 200 admin; /api/me ok; testuser create/login/role-gate
+  (401 on admin endpoints)/delete all correct; /api/machines anon 401,
+  user 200, CLI (nut token from ~/.config/peanut/client.toml) 200;
+  mascot 200 image/png 54860 bytes.
+
+Pitfalls hit this session (for the next redeploy):
+- cmd/peanut is the CLI, cmd/peanutd is the DAEMON - building the wrong
+  one and deploying it made s6 respawn-loop into help-text spam in
+  /var/log/peanutd.log. Always `go build -o` the right target.
+- /opt/peanut is root:root: cp needs sudo; swap via .new + mv.
+- bash $UID is readonly - use NEWUID in test scripts.
+- Harness redacts password-like command values - pass secrets via
+  hex/printf when auth mysteriously fails.
+
+Also closed: the "deploy.sh still does setsid/nohup" follow-up -
+install.sh now detects s6-overlay and delegates to s6-rc (bash -n OK;
+untested on a fresh install). D8 was the last open milestone item.

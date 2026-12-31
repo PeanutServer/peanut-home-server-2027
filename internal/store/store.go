@@ -1,6 +1,7 @@
 package store
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -154,6 +155,7 @@ func (s *Store) migrateSchema() error {
 	hasToken := false
 	hasSched := false
 	hasCertFP := false
+	hasOwner := false
 	for rows.Next() {
 		var cid, notnull, pk int
 		var name, ctype string
@@ -173,6 +175,9 @@ func (s *Store) migrateSchema() error {
 		}
 		if name == "cert_fp" {
 			hasCertFP = true
+		}
+		if name == "owner" {
+			hasOwner = true
 		}
 	}
 	rows.Close()
@@ -199,6 +204,13 @@ func (s *Store) migrateSchema() error {
 			return err
 		}
 	}
+	if !hasOwner {
+		// D8: the user this nut belongs to (""). Every nut has an owner;
+		// "" just means not assigned yet.
+		if _, err := s.db.Exec(`ALTER TABLE machines ADD COLUMN owner TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -208,6 +220,13 @@ CREATE TABLE IF NOT EXISTS objects (
   size    INTEGER NOT NULL,
   created INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS users (
+  id       TEXT PRIMARY KEY,
+  username TEXT UNIQUE NOT NULL,
+  passhash TEXT NOT NULL,
+  role     TEXT NOT NULL,
+  created  INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS machines (
   id          TEXT PRIMARY KEY,
   name        TEXT NOT NULL,
@@ -215,7 +234,8 @@ CREATE TABLE IF NOT EXISTS machines (
   created     INTEGER NOT NULL,
   last_backup INTEGER NOT NULL DEFAULT 0,
   token       TEXT,
-  schedule    TEXT NOT NULL DEFAULT ''
+  schedule    TEXT NOT NULL DEFAULT '',
+  owner       TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS files (
   id      TEXT PRIMARY KEY,
@@ -547,11 +567,12 @@ type Machine struct {
 	LastBackup int64
 	Schedule   string
 	CertFP     string
+	Owner      string // user id this nut belongs to ("" = unassigned, D8)
 }
 
 // Machines lists registered machines (oldest first).
 func (s *Store) Machines() ([]Machine, error) {
-	rows, err := s.db.Query(`SELECT id, name, os, created, last_backup, schedule, COALESCE(cert_fp,'') FROM machines ORDER BY created`)
+	rows, err := s.db.Query(`SELECT id, name, os, created, last_backup, schedule, COALESCE(cert_fp,''), COALESCE(owner,'') FROM machines ORDER BY created`)
 	if err != nil {
 		return nil, err
 	}
@@ -559,12 +580,283 @@ func (s *Store) Machines() ([]Machine, error) {
 	out := []Machine{}
 	for rows.Next() {
 		var m Machine
-		if err := rows.Scan(&m.ID, &m.Name, &m.OS, &m.Created, &m.LastBackup, &m.Schedule, &m.CertFP); err != nil {
+		if err := rows.Scan(&m.ID, &m.Name, &m.OS, &m.Created, &m.LastBackup, &m.Schedule, &m.CertFP, &m.Owner); err != nil {
 			return nil, err
 		}
 		out = append(out, m)
 	}
 	return out, rows.Err()
+}
+
+// ---- D8: multi-user accounts, ownership, cascades, GC ----
+
+// Roles (D8). The users table replaces the single config admin;
+// config.AdminUser/AdminHash migrate into the first admin row on
+// upgrade (see api.migrateAdminFromConfig).
+const (
+	RoleAdmin = "admin"
+	RoleUser  = "user"
+)
+
+// ErrUsernameTaken: CreateUser or SetUsername collided with an existing
+// username (the users.username column is UNIQUE).
+var ErrUsernameTaken = errors.New("username already taken")
+
+// User is a Shell account (D8): an admin or a user.
+type User struct {
+	ID       string
+	Username string
+	PassHash string
+	Role     string
+	Created  int64
+}
+
+// GCResult reports what a garbage-collection pass freed.
+type GCResult struct {
+	Objects int
+	Bytes   int64
+}
+
+const userCols = "id, username, passhash, role, created"
+
+// CreateUser inserts an account and returns its id ("u-..."). A
+// username collision returns ErrUsernameTaken.
+func (s *Store) CreateUser(username, passhash, role string) (string, error) {
+	b := make([]byte, 8)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	id := "u-" + hex.EncodeToString(b)
+	_, err := s.db.Exec(`INSERT INTO users(`+userCols+`) VALUES(?,?,?,?,?)`,
+		id, username, passhash, role, time.Now().Unix())
+	if err != nil && strings.Contains(err.Error(), "UNIQUE") {
+		return "", ErrUsernameTaken
+	}
+	return id, err
+}
+
+// GetUserByUsername resolves a login username to its account.
+func (s *Store) GetUserByUsername(username string) (User, error) {
+	var u User
+	err := s.db.QueryRow(`SELECT `+userCols+` FROM users WHERE username=?`,
+		username).Scan(&u.ID, &u.Username, &u.PassHash, &u.Role, &u.Created)
+	return u, err
+}
+
+// GetUser resolves an account id.
+func (s *Store) GetUser(id string) (User, error) {
+	var u User
+	err := s.db.QueryRow(`SELECT `+userCols+` FROM users WHERE id=?`,
+		id).Scan(&u.ID, &u.Username, &u.PassHash, &u.Role, &u.Created)
+	return u, err
+}
+
+// ListUsers lists accounts (oldest first).
+func (s *Store) ListUsers() ([]User, error) {
+	rows, err := s.db.Query(`SELECT ` + userCols + ` FROM users ORDER BY created, id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []User{}
+	for rows.Next() {
+		var u User
+		if err := rows.Scan(&u.ID, &u.Username, &u.PassHash, &u.Role, &u.Created); err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
+// UserCount counts accounts (0 = nobody has finished setup yet).
+func (s *Store) UserCount() (int, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&n)
+	return n, err
+}
+
+// RoleCount counts the accounts holding one role. The last-admin guard
+// uses it: an admin may not demote or delete the last admin.
+func (s *Store) RoleCount(role string) (int, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM users WHERE role=?`, role).Scan(&n)
+	return n, err
+}
+
+// SetUserPasshash resets an account's password.
+func (s *Store) SetUserPasshash(id, passhash string) error {
+	_, err := s.db.Exec(`UPDATE users SET passhash=? WHERE id=?`, passhash, id)
+	return err
+}
+
+// SetUserRole changes an account's role (admin|user).
+func (s *Store) SetUserRole(id, role string) error {
+	_, err := s.db.Exec(`UPDATE users SET role=? WHERE id=?`, role, id)
+	return err
+}
+
+// SetUsername renames an account; ErrUsernameTaken on collision.
+func (s *Store) SetUsername(id, username string) error {
+	_, err := s.db.Exec(`UPDATE users SET username=? WHERE id=?`, username, id)
+	if err != nil && strings.Contains(err.Error(), "UNIQUE") {
+		return ErrUsernameTaken
+	}
+	return err
+}
+
+// SetMachineOwner assigns a nut to a user ("" = unassigned).
+func (s *Store) SetMachineOwner(machineID, userID string) error {
+	_, err := s.db.Exec(`UPDATE machines SET owner=? WHERE id=?`, userID, machineID)
+	return err
+}
+
+// SetMachineName renames a nut.
+// MachineOwner returns the owner id of a nut ("" when unassigned).
+func (s *Store) MachineOwner(id string) (string, error) {
+	var owner string
+	if err := s.db.QueryRow(`SELECT owner FROM machines WHERE id=?`, id).Scan(&owner); err != nil {
+		return "", err
+	}
+	return owner, nil
+}
+
+func (s *Store) SetMachineName(id, name string) error {
+	_, err := s.db.Exec(`UPDATE machines SET name=? WHERE id=?`, name, id)
+	return err
+}
+
+// MachinesByOwner lists the machines owned by a user.
+func (s *Store) MachinesByOwner(userID string) ([]string, error) {
+	rows, err := s.db.Query(`SELECT id FROM machines WHERE owner=?`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// DeleteUser cascades (D8): the user's nuts go, then each nut's
+// file-index rows, then GC frees any object no remaining file
+// references. Returns what GC freed.
+func (s *Store) DeleteUser(id string) (GCResult, error) {
+	var res GCResult
+	ids, err := s.MachinesByOwner(id)
+	if err != nil {
+		return res, err
+	}
+	for _, m := range ids {
+		if _, err := s.db.Exec(`DELETE FROM files WHERE machine=?`, m); err != nil {
+			return res, err
+		}
+		if _, err := s.db.Exec(`DELETE FROM machines WHERE id=?`, m); err != nil {
+			return res, err
+		}
+	}
+	if _, err := s.db.Exec(`DELETE FROM users WHERE id=?`, id); err != nil {
+		return res, err
+	}
+	return s.GC()
+}
+
+// DeleteMachine cascades (D8): the nut's file-index rows go, then GC
+// frees any object no remaining file references — a chunk another nut
+// still references survives. Returns what GC freed.
+func (s *Store) DeleteMachine(id string) (GCResult, error) {
+	var res GCResult
+	if _, err := s.db.Exec(`DELETE FROM files WHERE machine=?`, id); err != nil {
+		return res, err
+	}
+	if _, err := s.db.Exec(`DELETE FROM machines WHERE id=?`, id); err != nil {
+		return res, err
+	}
+	return s.GC()
+}
+
+// GC refcounts every object against the file index and deletes the
+// object rows + pool files that no file references anymore (D8). This
+// is what makes the delete cascades above actually free space: objects
+// are content-addressed and shared between machines, so an object only
+// dies when the LAST file referencing it is gone. It is load-bearing,
+// not an optimization — objects are otherwise never deleted.
+//
+// A pool file that fails to delete keeps its index row so a later GC
+// pass retries (self-healing); an already-absent file is not an error.
+func (s *Store) GC() (GCResult, error) {
+	var res GCResult
+	rows, err := s.db.Query(`SELECT objects FROM files`)
+	if err != nil {
+		return res, err
+	}
+	referenced := map[string]bool{}
+	for rows.Next() {
+		var objs string
+		if err := rows.Scan(&objs); err != nil {
+			rows.Close()
+			return res, err
+		}
+		for _, id := range strings.Split(objs, ",") {
+			if id != "" {
+				referenced[id] = true
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return res, err
+	}
+	rows.Close()
+
+	orows, err := s.db.Query(`SELECT id, size FROM objects`)
+	if err != nil {
+		return res, err
+	}
+	// Collect the unreferenced objects FIRST, then close the rows
+	// before deleting: the db pool is single-connection
+	// (SetMaxOpenConns(1)), so an Exec while orows is still open
+	// would wait on the very connection the open rows holds —
+	// deadlock. (Found by the D8 cascade tests.)
+	type orphan struct {
+		id   string
+		size int64
+	}
+	var orphans []orphan
+	for orows.Next() {
+		var o orphan
+		if err := orows.Scan(&o.id, &o.size); err != nil {
+			orows.Close()
+			return res, err
+		}
+		if !referenced[o.id] {
+			orphans = append(orphans, o)
+		}
+	}
+	if err := orows.Err(); err != nil {
+		orows.Close()
+		return res, err
+	}
+	orows.Close()
+
+	for _, o := range orphans {
+		if err := os.Remove(objectPath(s.root, o.id)); err != nil && !os.IsNotExist(err) {
+			continue // keep the row: a later GC retries
+		}
+		if _, err := s.db.Exec(`DELETE FROM objects WHERE id=?`, o.id); err != nil {
+			return res, err
+		}
+		res.Objects++
+		res.Bytes += o.size
+		os.Remove(filepath.Dir(objectPath(s.root, o.id))) // tidy the fanout dir if now empty
+	}
+	return res, nil
 }
 
 // Close closes the index.

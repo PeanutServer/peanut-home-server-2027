@@ -14,6 +14,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -45,10 +46,13 @@ type Server struct {
 	helperPath string
 	start      time.Time
 	mux        *http.ServeMux
-	// mu guards sessions: admin login tokens (in-memory, dropped on
-	// restart — the dashboard re-logs in, which is fine on a LAN).
+	// mu guards sessions: login tokens (in-memory, dropped on restart —
+	// the dashboard re-logs in, which is fine on a LAN). Each session
+	// carries its user's id + role (D8) so requests can be tiered:
+	// authAdmin (admin role), authUser (any account), authNut (nut
+	// cert/token).
 	mu       sync.Mutex
-	sessions map[string]time.Time
+	sessions map[string]userSession
 
 	// caMu guards the lazily loaded Shell CA signer (D9): enroll CSRs
 	// and browser pairing sign client certs through it.
@@ -61,6 +65,22 @@ type Server struct {
 	loginFails map[string]int
 	loginLock  map[string]time.Time
 }
+
+// userSession is a logged-in account (D8). The session carries the
+// user's id and a role snapshot; a role change re-tags that user's
+// sessions in place, an account delete (or password rotation) drops
+// them.
+type userSession struct {
+	userID string
+	role   string
+	exp    time.Time
+}
+
+// loginTimingHash is a throwaway hash for login timing parity (D8): an
+// unknown username still costs one PBKDF2 pass, so wrong-username and
+// wrong-password responses take the same time — no account enumeration
+// by timing. Hashed once at package init.
+var loginTimingHash, _ = auth.HashPassword("peanut-login-timing-equalizer")
 
 // mascotPNG is the Peanut mascot thumbnail (256x256). Embedded so the
 // web admin UI and client GUIs can pull branding from the Shell itself
@@ -77,9 +97,12 @@ var webHTML []byte
 
 func New(st *store.Store, cfg *config.Config, configPath, helperPath string) *Server {
 	s := &Server{store: st, cfg: cfg, configPath: configPath, helperPath: helperPath,
-		start: time.Now(), mux: http.NewServeMux(), sessions: map[string]time.Time{},
+		start: time.Now(), mux: http.NewServeMux(), sessions: map[string]userSession{},
 		loginFails: map[string]int{}, loginLock: map[string]time.Time{}}
 	s.routes()
+	// D8 upgrade path: a pre-D8 Shell's single config admin becomes
+	// the first users-table row, so logins keep working after upgrade.
+	s.migrateAdminFromConfig()
 	// D9 upgrade path: mint the browser pairing code at startup so an
 	// already-configured Shell (whose setup predates pairing) has one
 	// to show instead of a chicken-and-egg 428. Fresh setups reuse it.
@@ -134,20 +157,79 @@ func (s *Server) poolDir() string {
 	return s.cfg.DataDir
 }
 
-// isAdmin reports whether the request carries a valid session token.
-func (s *Server) isAdmin(r *http.Request) bool {
+// sessionFor resolves the request's bearer token to its session.
+func (s *Server) sessionFor(r *http.Request) (userSession, bool) {
 	tok := r.Header.Get("Authorization")
 	tok = strings.TrimPrefix(tok, "Bearer ")
 	if tok == "" {
-		return false
+		return userSession{}, false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	exp, ok := s.sessions[tok]
-	if !ok || time.Now().After(exp) {
-		return false
+	ses, ok := s.sessions[tok]
+	if !ok || time.Now().After(ses.exp) {
+		return userSession{}, false
 	}
-	return true
+	return ses, true
+}
+
+// isAdmin reports whether the request carries a valid ADMIN session
+// (D8: a role check, not just token existence).
+func (s *Server) isAdmin(r *http.Request) bool {
+	ses, ok := s.sessionFor(r)
+	return ok && ses.role == store.RoleAdmin
+}
+
+// authUser reports whether the request carries a valid session for ANY
+// logged-in account (D8 auth tier 2). The fleet list and /api/me are
+// gated by it; moderation stays admin-only.
+func (s *Server) authUser(r *http.Request) (userSession, bool) {
+	return s.sessionFor(r)
+}
+
+// dropUserSessions removes every session belonging to an account
+// (deleted account or rotated password: stale tokens die immediately).
+func (s *Server) dropUserSessions(userID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for t, ses := range s.sessions {
+		if ses.userID == userID {
+			delete(s.sessions, t)
+		}
+	}
+}
+
+// retagUserSessions updates the role carried by an account's sessions
+// (a role change takes effect without re-login).
+func (s *Server) retagUserSessions(userID, role string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for t, ses := range s.sessions {
+		if ses.userID == userID {
+			ses.role = role
+			s.sessions[t] = ses
+		}
+	}
+}
+
+// migrateAdminFromConfig is the D8 upgrade path: a pre-D8 Shell's
+// single config admin becomes the first users-table row, so logins
+// keep working after the upgrade. It only runs while the users table
+// is still empty — a fresh setup populates it from the wizard instead.
+func (s *Server) migrateAdminFromConfig() {
+	n, err := s.store.UserCount()
+	if err != nil || n > 0 {
+		return
+	}
+	if s.cfg.AdminUser == "" || s.cfg.AdminHash == "" {
+		return
+	}
+	id, err := s.store.CreateUser(s.cfg.AdminUser, s.cfg.AdminHash, store.RoleAdmin)
+	if err != nil {
+		log.Printf("peanut: admin migration: %v", err)
+		return
+	}
+	log.Printf("peanut: migrated config admin %q into the users table (%s)", s.cfg.AdminUser, id)
 }
 
 // authNut authenticates a backup request: an admin session, a nut's
@@ -244,6 +326,22 @@ func (s *Server) routes() {
 			s.cfg.AdminUser = req.AdminUser
 			s.cfg.AdminHash = hash
 			s.cfg.Pool = req.Pool
+			// D8: the wizard's admin is also a users-table account.
+			// Re-running setup resets that account's password and
+			// ensures the admin role.
+			if u, err := s.store.GetUserByUsername(req.AdminUser); err == nil {
+				if err := s.store.SetUserPasshash(u.ID, hash); err != nil {
+					writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "user: " + err.Error()})
+					return
+				}
+				if err := s.store.SetUserRole(u.ID, store.RoleAdmin); err != nil {
+					writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "user: " + err.Error()})
+					return
+				}
+			} else if _, err := s.store.CreateUser(req.AdminUser, hash, store.RoleAdmin); err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "user: " + err.Error()})
+				return
+			}
 			// D9: the setup wizard hands the browser its pairing code —
 			// the one time it is shown outside Settings. Re-running setup
 			// keeps the existing code (idempotent).
@@ -511,6 +609,17 @@ func (s *Server) routes() {
 				return
 			}
 		}
+		// D8 ownership: a nut enrolled by a logged-in user belongs to
+		// that user. Re-enrolling with the token never steals ownership —
+		// only an unassigned nut is adopted.
+		if u, uok := s.authUser(r); uok {
+			if owner, oerr := s.store.MachineOwner(id); oerr == nil && owner == "" {
+				if err := s.store.SetMachineOwner(id, u.userID); err != nil {
+					http.Error(w, err.Error(), 500)
+					return
+				}
+			}
+		}
 		writeJSON(w, http.StatusOK, map[string]string{"id": id, "name": req.Name, "token": tokHex, "cert": certPEM})
 	})
 
@@ -744,10 +853,26 @@ func (s *Server) routes() {
 			http.Error(w, "method", http.StatusMethodNotAllowed)
 			return
 		}
+		// D8: gated — no longer public. A logged-in account (any
+		// role) or an enrolled nut's own credentials may list the
+		// fleet; a random LAN bot gets 401.
+		if _, ok := s.authUser(r); !ok {
+			if _, _, ok := s.authNut(r); !ok {
+				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "not logged in"})
+				return
+			}
+		}
 		machines, err := s.store.Machines()
 		if err != nil {
 			http.Error(w, err.Error(), 500)
 			return
+		}
+		// D8: owner display names (one users lookup, id -> username).
+		userNames := map[string]string{}
+		if users, err := s.store.ListUsers(); err == nil {
+			for _, u := range users {
+				userNames[u.ID] = u.Username
+			}
 		}
 		now := time.Now()
 		type m struct {
@@ -758,14 +883,291 @@ func (s *Server) routes() {
 			LastBackup int64  `json:"last_backup"`
 			Schedule   string `json:"schedule"`
 			Stale      bool   `json:"stale"`
+			Owner      string `json:"owner"`
+			OwnerName  string `json:"owner_name"`
 		}
 		out := []m{}
 		for _, x := range machines {
 			out = append(out, m{ID: x.ID, Name: x.Name, OS: x.OS, Created: x.Created,
 				LastBackup: x.LastBackup, Schedule: x.Schedule,
-				Stale: store.IsStale(x.LastBackup, now)})
+				Stale:      store.IsStale(x.LastBackup, now),
+				Owner:      x.Owner,
+				OwnerName:  userNames[x.Owner]})
 		}
 		writeJSON(w, http.StatusOK, out)
+	})
+
+	// GET /api/me: who am I? (D8, any logged-in session). The web UI
+	// uses this after a page reload to restore the role-gated UI.
+	s.mux.HandleFunc("/api/me", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "method", http.StatusMethodNotAllowed)
+			return
+		}
+		ses, ok := s.authUser(r)
+		if !ok {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "not logged in"})
+			return
+		}
+		u, err := s.store.GetUser(ses.userID)
+		if err != nil {
+			// The account was deleted mid-session.
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "account no longer exists"})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"id": u.ID, "user": u.Username, "role": u.Role})
+	})
+
+	// ---- D8 moderation: users (admin only) ----
+
+	s.mux.HandleFunc("/api/users", func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			// GET: list accounts (+ how many nuts each one owns).
+			if !s.isAdmin(r) {
+				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "not logged in"})
+				return
+			}
+			users, err := s.store.ListUsers()
+			if err != nil {
+				http.Error(w, err.Error(), 500)
+				return
+			}
+			counts := map[string]int{}
+			if machines, err := s.store.Machines(); err == nil {
+				for _, m := range machines {
+					counts[m.Owner]++
+				}
+			}
+			type uo struct {
+				ID       string `json:"id"`
+				Username string `json:"username"`
+				Role     string `json:"role"`
+				Created  int64  `json:"created"`
+				Machines int    `json:"machines"`
+			}
+			out := []uo{}
+			for _, u := range users {
+				out = append(out, uo{ID: u.ID, Username: u.Username, Role: u.Role,
+					Created: u.Created, Machines: counts[u.ID]})
+			}
+			writeJSON(w, http.StatusOK, out)
+		case http.MethodPost:
+			// POST: create an account.
+			if !s.isAdmin(r) {
+				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "not logged in"})
+				return
+			}
+			var req struct {
+				Username string `json:"username"`
+				Password string `json:"password"`
+				Role     string `json:"role"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad json"})
+				return
+			}
+			if req.Username == "" || req.Password == "" {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "username and password are required"})
+				return
+			}
+			if len(req.Password) < 8 {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "password must be at least 8 characters"})
+				return
+			}
+			if req.Role == "" {
+				req.Role = store.RoleUser
+			}
+			if req.Role != store.RoleAdmin && req.Role != store.RoleUser {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "role must be admin or user"})
+				return
+			}
+			hash, err := auth.HashPassword(req.Password)
+			if err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+				return
+			}
+			id, err := s.store.CreateUser(req.Username, hash, req.Role)
+			switch {
+			case errors.Is(err, store.ErrUsernameTaken):
+				writeJSON(w, http.StatusConflict, map[string]string{"error": "username already taken"})
+			case err != nil:
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			default:
+				writeJSON(w, http.StatusOK, map[string]string{"id": id, "username": req.Username, "role": req.Role})
+			}
+		default:
+			http.Error(w, "method", http.StatusMethodNotAllowed)
+		}
+	})
+
+	s.mux.HandleFunc("/api/users/{id}", func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		switch r.Method {
+		case http.MethodPatch:
+			// PATCH: rename / reset password / change role.
+			if !s.isAdmin(r) {
+				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "not logged in"})
+				return
+			}
+			u, err := s.store.GetUser(id)
+			if err != nil {
+				writeJSON(w, http.StatusNotFound, map[string]string{"error": "no such user"})
+				return
+			}
+			var req struct {
+				Username *string `json:"username"`
+				Password *string `json:"password"`
+				Role     *string `json:"role"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad json"})
+				return
+			}
+			if req.Username != nil && *req.Username != "" && *req.Username != u.Username {
+				if err := s.store.SetUsername(id, *req.Username); errors.Is(err, store.ErrUsernameTaken) {
+					writeJSON(w, http.StatusConflict, map[string]string{"error": "username already taken"})
+					return
+				} else if err != nil {
+					writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+					return
+				}
+			}
+			if req.Password != nil && *req.Password != "" {
+				if len(*req.Password) < 8 {
+					writeJSON(w, http.StatusBadRequest, map[string]string{"error": "password must be at least 8 characters"})
+					return
+				}
+				hash, err := auth.HashPassword(*req.Password)
+				if err != nil {
+					writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+					return
+				}
+				if err := s.store.SetUserPasshash(id, hash); err != nil {
+					writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+					return
+				}
+				// A rotated password kills the account's existing
+				// sessions: a leaked token must not outlive it.
+				s.dropUserSessions(id)
+			}
+			if req.Role != nil && *req.Role != u.Role {
+				if *req.Role != store.RoleAdmin && *req.Role != store.RoleUser {
+					writeJSON(w, http.StatusBadRequest, map[string]string{"error": "role must be admin or user"})
+					return
+				}
+				if u.Role == store.RoleAdmin && *req.Role != store.RoleAdmin {
+					if n, _ := s.store.RoleCount(store.RoleAdmin); n <= 1 {
+						writeJSON(w, http.StatusBadRequest, map[string]string{"error": "this is the last admin - promote another first"})
+						return
+					}
+				}
+				if err := s.store.SetUserRole(id, *req.Role); err != nil {
+					writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+					return
+				}
+				// The account's live sessions pick up the new role now.
+				s.retagUserSessions(id, *req.Role)
+			}
+			u2, _ := s.store.GetUser(id)
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": u2.ID, "username": u2.Username, "role": u2.Role})
+		case http.MethodDelete:
+			// DELETE: cascade (D8) — the user's nuts go, their
+			// file-index rows go, then GC frees every object no
+			// remaining file references.
+			if !s.isAdmin(r) {
+				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "not logged in"})
+				return
+			}
+			u, err := s.store.GetUser(id)
+			if err != nil {
+				writeJSON(w, http.StatusNotFound, map[string]string{"error": "no such user"})
+				return
+			}
+			if u.Role == store.RoleAdmin {
+				if n, _ := s.store.RoleCount(store.RoleAdmin); n <= 1 {
+					writeJSON(w, http.StatusBadRequest, map[string]string{"error": "this is the last admin - delete another admin first"})
+					return
+				}
+			}
+			res, err := s.store.DeleteUser(id)
+			if err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+				return
+			}
+			s.dropUserSessions(id)
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "freed_objects": res.Objects, "freed_bytes": res.Bytes})
+		default:
+			http.Error(w, "method", http.StatusMethodNotAllowed)
+		}
+	})
+
+	// ---- D8 moderation: nuts (admin only) ----
+	//
+	// The literal /api/machines/{enroll,backup,schedule} routes are
+	// more specific and win for their own methods; a PATCH/DELETE on
+	// one of those names just 404s (no machine has that id).
+	s.mux.HandleFunc("/api/machines/{id}", func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		switch r.Method {
+		case http.MethodPatch:
+			// PATCH: rename / re-assign owner.
+			if !s.isAdmin(r) {
+				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "not logged in"})
+				return
+			}
+			if _, _, err := s.store.Machine(id); err != nil {
+				writeJSON(w, http.StatusNotFound, map[string]string{"error": "no such machine"})
+				return
+			}
+			var req struct {
+				Name  *string `json:"name"`
+				Owner *string `json:"owner"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad json"})
+				return
+			}
+			if req.Name != nil && *req.Name != "" {
+				if err := s.store.SetMachineName(id, *req.Name); err != nil {
+					writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+					return
+				}
+			}
+			if req.Owner != nil {
+				if *req.Owner != "" {
+					if _, err := s.store.GetUser(*req.Owner); err != nil {
+						writeJSON(w, http.StatusBadRequest, map[string]string{"error": "no such user: " + *req.Owner})
+						return
+					}
+				}
+				if err := s.store.SetMachineOwner(id, *req.Owner); err != nil {
+					writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+					return
+				}
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id})
+		case http.MethodDelete:
+			// DELETE: cascade — the nut's file-index rows go, then GC
+			// frees every object no remaining file references. A chunk
+			// another nut still references survives.
+			if !s.isAdmin(r) {
+				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "not logged in"})
+				return
+			}
+			if _, _, err := s.store.Machine(id); err != nil {
+				writeJSON(w, http.StatusNotFound, map[string]string{"error": "no such machine"})
+				return
+			}
+			res, err := s.store.DeleteMachine(id)
+			if err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "freed_objects": res.Objects, "freed_bytes": res.Bytes})
+		default:
+			http.Error(w, "method", http.StatusMethodNotAllowed)
+		}
 	})
 
 	// POST /api/machines/schedule: a nut tells the Shell its backup
@@ -796,9 +1198,11 @@ func (s *Server) routes() {
 			http.Error(w, "method", http.StatusMethodNotAllowed)
 			return
 		}
-		if s.cfg.AdminUser == "" || s.cfg.AdminHash == "" {
+		// D8: accounts live in the users table (any role). No users =
+		// nobody has finished the wizard yet.
+		if n, _ := s.store.UserCount(); n == 0 {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{
-				"error": "admin not configured yet - finish setup in the web UI",
+				"error": "no accounts yet - finish setup in the web UI",
 			})
 			return
 		}
@@ -830,9 +1234,16 @@ func (s *Server) routes() {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad json"})
 			return
 		}
-		userOK := subtle.ConstantTimeCompare([]byte(req.User), []byte(s.cfg.AdminUser)) == 1
-		passOK := auth.VerifyPassword(s.cfg.AdminHash, req.Password)
-		if !userOK || !passOK {
+		// D8: check the users table. An unknown username still costs
+		// one PBKDF2 pass (against a throwaway hash) so a wrong
+		// username and a wrong password take the same time.
+		u, uerr := s.store.GetUserByUsername(req.User)
+		hash := u.PassHash
+		if uerr != nil {
+			hash = loginTimingHash
+		}
+		passOK := auth.VerifyPassword(hash, req.Password)
+		if uerr != nil || !passOK {
 			s.loginFailed(ip)
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "wrong login or password"})
 			return
@@ -846,14 +1257,14 @@ func (s *Server) routes() {
 		token := hex.EncodeToString(tok)
 		now := time.Now()
 		s.mu.Lock()
-		s.sessions[token] = now.Add(24 * time.Hour)
-		for t, exp := range s.sessions {
-			if now.After(exp) {
+		s.sessions[token] = userSession{userID: u.ID, role: u.Role, exp: now.Add(24 * time.Hour)}
+		for t, ses := range s.sessions {
+			if now.After(ses.exp) {
 				delete(s.sessions, t)
 			}
 		}
 		s.mu.Unlock()
-		writeJSON(w, http.StatusOK, map[string]string{"token": token, "user": s.cfg.AdminUser})
+		writeJSON(w, http.StatusOK, map[string]string{"token": token, "user": u.Username, "role": u.Role})
 	})
 
 	// D9 pairing: a browser exchanges the pairing code for a client

@@ -235,8 +235,21 @@ if [ -d /run/systemd/system ]; then
   systemctl enable --now peanutd
   sleep 1
   systemctl is-active --quiet peanutd
+elif [ -x /command/s6-svscanctl ] && [ -d /etc/s6-overlay/s6-rc.d/peanut ]; then
+  # s6-overlay container: the service definition is baked into the image
+  # (/etc/s6-overlay/s6-rc.d/peanut). Delegate to s6 instead of forking a
+  # detached process - s6-rc owns the lifecycle from here on.
+  log "s6-overlay detected - handing peanutd to s6-rc"
+  touch /var/log/peanutd.log
+  chown $USER:$USER /var/log/peanutd.log
+  /command/s6-svscanctl -a || true
+  sleep 2
+  if [ ! -e /run/service/peanut/supervise ]; then
+    echo "s6 service did not come up - check /var/log/peanutd.log"
+    exit 1
+  fi
 else
-  log "no systemd (container?) - starting peanutd directly"
+  log "no systemd, no s6 (plain container?) - starting peanutd directly"
   touch /var/log/peanutd.log
   chown $USER:$USER /var/log/peanutd.log
   su -s /bin/sh $USER -c "cd / && setsid nohup $BIN_DIR/peanutd --config $CONF_DIR/peanut.toml </dev/null >>/var/log/peanutd.log 2>&1 &"

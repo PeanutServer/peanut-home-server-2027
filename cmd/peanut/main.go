@@ -52,7 +52,13 @@ func main() {
 			*server = "https://127.0.0.1:9465"
 		}
 		client := newClient(*server, *ca, *insecure)
-		out, err := doGet(client, *server, "/api/"+cmd)
+		// D8: /api/machines is no longer public. An enrolled nut sends
+		// its own client.toml token so `peanut machines` keeps working.
+		tok := ""
+		if cmd == "machines" {
+			_, _, tok = resolvedServer(*server, *ca)
+		}
+		out, err := doGet(client, *server, "/api/"+cmd, tok)
 		if err != nil {
 			fatal(err)
 		}
@@ -479,9 +485,19 @@ func defaultName() string {
 	return h
 }
 
-func doGet(client *http.Client, server, path string) (string, error) {
+// doGet fetches a JSON endpoint and pretty-prints it. token (optional,
+// D8) is sent as a bearer credential — /api/machines is no longer
+// public, so an enrolled nut lists the fleet with its client.toml token.
+func doGet(client *http.Client, server, path string, token ...string) (string, error) {
 	base := strings.TrimSuffix(server, "/")
-	resp, err := client.Get(base + path)
+	req, err := http.NewRequest(http.MethodGet, base+path, nil)
+	if err != nil {
+		return "", err
+	}
+	if len(token) > 0 && token[0] != "" {
+		req.Header.Set("Authorization", "Bearer "+token[0])
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return "", err
 	}

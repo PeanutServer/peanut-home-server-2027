@@ -67,6 +67,19 @@
   .hidden{display:none}
   footer{color:var(--dim);font-size:12px;text-align:center;padding:20px}
   .rotten{font-size:13px;color:#8d8478}
+  /* D8: signed-in identity bar + moderation row actions */
+  .whoami{display:flex;align-items:center;gap:8px;background:var(--panel);
+          border:1px solid var(--line);border-radius:12px;padding:9px 16px;
+          margin:12px 0;font-size:14px;color:var(--dim)}
+  .whoami b{color:var(--ink)}
+  .whoami button{margin-top:0;margin-left:auto;padding:5px 12px;font-size:13px}
+  .rowbtn{background:transparent;border:1px solid var(--line);color:var(--dim);
+          border-radius:6px;padding:3px 9px;font-size:12px;cursor:pointer;margin:0 0 0 6px}
+  .rowbtn:hover{color:var(--ink);border-color:var(--dim)}
+  .rowbtn.danger:hover{color:var(--bad);border-color:var(--bad)}
+  .addrow{display:flex;gap:8px;align-items:flex-end;margin-top:14px;flex-wrap:wrap}
+  .addrow label{margin:0 0 4px}
+  .addrow button{margin-top:0}
 </style>
 </head>
 <body>
@@ -160,7 +173,7 @@
       <img class="big" src="/api/mascot" alt="Peanut mascot">
       <h2>Sign in</h2>
       <div style="width:100%">
-        <label>Admin login</label>
+        <label>Login</label>
         <input type="text" id="l-user" autocomplete="username">
         <label>Password</label>
         <input type="password" id="l-pass" autocomplete="current-password" onkeydown="if(event.key==='Enter')doLogin()">
@@ -181,6 +194,11 @@
 
   <!-- ============ DASHBOARD ============ -->
   <div id="app" class="hidden">
+    <!-- D8: signed-in identity + logout (every role) -->
+    <div class="whoami" id="whoami">
+      signed in as <b id="who-user">–</b> <span id="who-role"></span>
+      <button class="ghost" onclick="logout()">Log out</button>
+    </div>
     <div id="alerts"></div>
 
     <div class="card">
@@ -198,13 +216,32 @@
     <div class="card">
       <h2 style="margin-top:0">Machines</h2>
       <table>
-        <thead><tr><th>Name</th><th>OS</th><th>Last backup</th><th>Nut</th></tr></thead>
+        <thead><tr><th>Name</th><th>OS</th><th>Last backup</th><th>Nut</th><th>Owner</th><th id="mh-act" class="hidden"></th></tr></thead>
         <tbody id="machines"></tbody>
       </table>
       <div class="rotten" id="stale-note" style="margin-top:10px"></div>
     </div>
 
-    <div class="card">
+    <!-- D8: account moderation (admin only; shown by enterApp) -->
+    <div class="card hidden" id="card-users">
+      <h2 style="margin-top:0">Users</h2>
+      <table>
+        <thead><tr><th>Username</th><th>Role</th><th>Nuts</th><th>Actions</th></tr></thead>
+        <tbody id="users"></tbody>
+      </table>
+      <div class="addrow">
+        <div style="flex:1;min-width:150px"><label>New username</label>
+          <input type="text" id="u-new-name" maxlength="40"></div>
+        <div style="flex:1;min-width:150px"><label>New password (8+)</label>
+          <input type="password" id="u-new-pass" autocomplete="new-password"></div>
+        <div><label>Role</label>
+          <select id="u-new-role"><option value="user">user</option><option value="admin">admin</option></select></div>
+        <button onclick="createUser()">Add user</button>
+      </div>
+      <div class="msg" id="u-msg"></div>
+    </div>
+
+    <div class="card hidden" id="card-settings">
       <h2 style="margin-top:0">Settings</h2>
       <div class="kv">
         <span class="k">High water mark</span><input type="number" id="s-hwm" step="0.05" min="0.2" max="0.99" style="max-width:120px">
@@ -230,6 +267,7 @@
 <script>
 const $=id=>document.getElementById(id);
 let token=localStorage.getItem("peanut-token")||"";
+let myRole="",myUser=""; // D8: the signed-in account's role gates the UI
 let staleDays=30;
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const GB=n=>(n/1073741824).toFixed(1)+" GB";
@@ -319,7 +357,8 @@ async function finishSetup(){
 async function doLogin(){
   const r=await api("/api/login",{method:"POST",headers:{"Content-Type":"application/json"},
     body:JSON.stringify({user:$("l-user").value,password:$("l-pass").value})});
-  if(r.body.token){token=r.body.token;localStorage.setItem("peanut-token",token);enterApp();}
+  if(r.body.token){token=r.body.token;localStorage.setItem("peanut-token",token);
+    myRole=r.body.role||"";myUser=r.body.user||"";enterApp();}
   else if(r.code===428){
     // D9 cert gate: this Shell wants a paired browser, not a password.
     $("l-msg").textContent=r.body.hint||r.body.error||"pair this browser first";
@@ -347,7 +386,7 @@ async function doPair(){
   msg.innerHTML="Certificate downloaded (<b>"+esc(name)+"</b>). Import it into your browser — double-clicking the file does it on most systems — and use this password when asked:<br><b style='font-family:ui-monospace,monospace'>"+esc(r.body.password)+"</b><br>Then press Sign in.";
   msg.className="msg ok";
 }
-function logout(){token="";localStorage.removeItem("peanut-token");boot();}
+function logout(){token="";localStorage.removeItem("peanut-token");myRole="";myUser="";boot();}
 
 // D9: re-show / rotate the browser-pairing code (admin session).
 async function showPairCode(){
@@ -375,19 +414,89 @@ async function saveSettings(){
 async function loadMachines(){
   const r=await api("/api/machines");
   const tb=$("machines");
-  if(!Array.isArray(r.body)){tb.innerHTML="<tr><td colspan=4>"+esc(r.body.error||"")+"</td></tr>";return}
-  if(r.body.length===0){tb.innerHTML="<tr><td colspan=4 style='color:var(--dim)'>no machines yet — run <code>peanut enroll</code> on a machine you back up</td></tr>";}
-  tb.innerHTML=r.body.map(m=>{
+  const admin=myRole==="admin";
+  if(r.code===401){tb.innerHTML="<tr><td colspan=6>session expired — log in again</td></tr>";return}
+  if(!Array.isArray(r.body)){tb.innerHTML="<tr><td colspan=6>"+esc(r.body.error||"")+"</td></tr>";return}
+  if(r.body.length===0){tb.innerHTML="<tr><td colspan=6 style='color:var(--dim)'>no machines yet — run <code>peanut enroll</code> on a machine you back up</td></tr>";}
+  else tb.innerHTML=r.body.map(m=>{
     let pill,note;
     if(m.stale){pill=`<span class="pill rot">\u2604 rotten</span>`;note=" no new backup for "+Math.floor((Date.now()/1000-m.last_backup)/86400)+" days";}
     else if(!m.last_backup){pill=`<span class="pill new">never backed up</span>`;}
     else{pill=`<span class="pill ok">fresh</span>`;}
+    // D8: owner is shown to everyone; moderation actions are admin-only.
+    const act=admin?`<td><button class="rowbtn" onclick="renameMachine(${JSON.stringify(m.id)})">rename</button>`+
+      `<button class="rowbtn danger" onclick="deleteMachine(${JSON.stringify(m.id)},${JSON.stringify(m.name)})">delete</button></td>`:"";
     return `<tr><td>${esc(m.name)}</td><td>${esc(m.os)}</td>
-      <td>${daysAgo(m.last_backup)}</td><td>${pill}</td></tr>`;
+      <td>${daysAgo(m.last_backup)}</td><td>${pill}</td>
+      <td>${esc(m.owner_name||m.owner||"\u2014")}</td>${act}</tr>`;
   }).join("");
   const n=r.body.filter(m=>m.stale).length;
   $("stale-note").textContent=n?
     n+" of "+r.body.length+" machines have gone rotten (no new backup for more than "+staleDays+" days) — the tray shows them a black peanut.":"";
+}
+
+// ---- D8 moderation: nuts (admin) ----
+async function renameMachine(id){
+  const name=prompt("New name for this nut:");
+  if(!name)return;
+  const r=await api("/api/machines/"+id,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({name})});
+  if(r.code!==200)alert(r.body.error||"rename failed");
+  loadMachines();
+}
+async function deleteMachine(id,name){
+  if(!confirm("Delete nut \""+name+"\"? Its backup index goes with it; chunks another nut still references survive."))return;
+  const r=await api("/api/machines/"+id,{method:"DELETE"});
+  if(r.code!==200)alert(r.body.error||"delete failed");
+  loadMachines();loadOverview();
+}
+
+// ---- D8 moderation: users (admin) ----
+async function loadUsers(){
+  const r=await api("/api/users");
+  const tb=$("users");
+  if(!Array.isArray(r.body)){tb.innerHTML="<tr><td colspan=4>"+esc(r.body.error||"")+"</td></tr>";return}
+  if(r.body.length===0){tb.innerHTML="<tr><td colspan=4 style='color:var(--dim)'>no accounts yet</td></tr>";return}
+  tb.innerHTML=r.body.map(u=>`<tr><td>${esc(u.username)}</td>
+    <td>${u.role==="admin"?'<span class="pill new">admin</span>':"user"}</td>
+    <td>${u.machines}</td>
+    <td><button class="rowbtn" onclick="renameUser(${JSON.stringify(u.id)})">rename</button>`+
+      `<button class="rowbtn" onclick="resetUserPass(${JSON.stringify(u.id)})">password</button>`+
+      `<button class="rowbtn" onclick="toggleRole(${JSON.stringify(u.id)},${JSON.stringify(u.role)})">${u.role==="admin"?"make user":"make admin"}</button>`+
+      `<button class="rowbtn danger" onclick="deleteUser(${JSON.stringify(u.id)},${JSON.stringify(u.username)},${JSON.stringify(u.machines)})">delete</button></td></tr>`).join("");
+}
+async function createUser(){
+  const body={username:$("u-new-name").value.trim(),password:$("u-new-pass").value,role:$("u-new-role").value};
+  const r=await api("/api/users",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+  const msg=$("u-msg");
+  if(r.code===200){msg.textContent="account created";msg.className="msg ok";
+    $("u-new-name").value="";$("u-new-pass").value="";loadUsers();}
+  else{msg.textContent=r.body.error||"create failed";msg.className="msg err";}
+}
+async function renameUser(id){
+  const name=prompt("New username:");
+  if(!name)return;
+  const r=await api("/api/users/"+id,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({username:name})});
+  if(r.code!==200)alert(r.body.error||"rename failed");
+  loadUsers();
+}
+async function resetUserPass(id){
+  const pass=prompt("New password (8+ characters):");
+  if(!pass)return;
+  const r=await api("/api/users/"+id,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({password:pass})});
+  if(r.code!==200)alert(r.body.error||"reset failed");
+}
+async function toggleRole(id,role){
+  const next=role==="admin"?"user":"admin";
+  const r=await api("/api/users/"+id,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({role:next})});
+  if(r.code!==200)alert(r.body.error||"role change failed");
+  loadUsers();
+}
+async function deleteUser(id,name,machines){
+  if(!confirm("Delete account \""+name+"\"?"+(machines?" Their "+machines+" nut(s) are deleted too.":"")+
+    "\nChunks another account still references survive."))return;
+  const r=await api("/api/users/"+id,{method:"DELETE"});
+  if(r.code!==200)alert(r.body.error||"delete failed");
+  loadUsers();loadMachines();loadOverview();
 }
 
 async function loadOverview(){
@@ -422,7 +531,21 @@ async function loadSettings(){
   if(!s.helper_ok)$("s-msg").textContent="note: privileged helper not found at "+s.helper_path+" (map-drive needs it)";
 }
 
-async function enterApp(){show("app");await Promise.all([loadOverview(),loadMachines(),loadSettings()]);}
+async function enterApp(){
+  show("app");
+  // D8: the role gates the UI. Admins get moderation (users card,
+  // machine actions, settings); plain users get the fleet view and
+  // their own logout.
+  $("who-user").textContent=myUser||"\u2014";
+  $("who-role").textContent=myRole==="admin"?"\u00b7 admin":"\u00b7 user";
+  const admin=myRole==="admin";
+  $("card-users").classList.toggle("hidden",!admin);
+  $("mh-act").classList.toggle("hidden",!admin);
+  $("card-settings").classList.toggle("hidden",!admin);
+  const jobs=[loadOverview(),loadMachines()];
+  if(admin){jobs.push(loadSettings(),loadUsers());}
+  await Promise.all(jobs);
+}
 
 async function boot(){
   const r=await api("/api/setup");
@@ -439,7 +562,15 @@ async function boot(){
     else{show("login");}
     return;
   }
-  if(token){await enterApp();}
+  if(token){
+    // D8: a stored token must still name a live account. /api/me
+    // restores the identity + role; 401 means the session died with
+    // a server restart — back to the login screen.
+    const me=await api("/api/me");
+    if(me.code!==200){token="";localStorage.removeItem("peanut-token");show("login");return}
+    myRole=me.body.role||"";myUser=me.body.user||"";
+    await enterApp();
+  }
   else{show("login");}
 }
 boot();
