@@ -52,10 +52,15 @@ ZFS/LVM/btrfs are optional underneath, never required.
 ## D3 - Install (Phase 1 deliverable)
 
 `install.sh` on any stock Ubuntu server:
-1. detect candidate data disks (non-root, non-boot; asks if ambiguous),
-2. install binary + systemd unit + create dirs (chown peanut),
+1. install binary + service unit + create dirs (chown peanut),
+2. write /etc/peanut/peanut.toml (first run only; re-run keeps it),
 3. init meta.sqlite, run `peanutd --check` (mounts, disk free, sha256 selftest),
-4. report: `peanutd` active, store at <disk>, endpoint http://<host>:9465/.
+4. print a completion banner: detected primary IPv4 + https://<IP>:9465 +
+   a pointer to the one-time web wizard.
+Storage pool is NOT chosen at install (user decision 2026-12-31): the web
+wizard requires it on first sign-in (any POSIX path - storage
+independence). A plain-HTTP :80 listener redirects http://<ip> to the
+TLS dashboard so typing the bare address works.
 Idempotent: re-run upgrades the binary, never touches the store.
 
 ## D5 - Interfaces (2026-12-27, user question: CLI menus vs desktop GUI)
@@ -138,6 +143,9 @@ implicit default pool.
 ## D4 - Ports/protocol (Phase 1)
 
 - 9465/tcp: HTTP(S) API + dashboard (bind 0.0.0.0).
+- 80/tcp: plain-HTTP redirect to https://<host>:9465 (config
+  redirect_addr, default ":80", "none"/"off" disables). Best-effort bind:
+  logged, never fatal - the dashboard keeps serving :9465 regardless.
 - Phase 2 connector speaks the same API over HTTPS/JSON; auth = per-machine
   token (generated at enroll). **TLS in v1** (user Phase-1 item 6):
   self-signed server cert, connectors pin the CA via the enroll token
@@ -187,6 +195,12 @@ users(id TEXT PK, username TEXT UNIQUE NOT NULL, passhash TEXT NOT NULL,
       role TEXT NOT NULL, created INTEGER NOT NULL)
 machines: + owner TEXT   -- the user id this nut belongs to
 ```
+
+Password policy (user decision 2026-12-31): product passwords must be
+>= 12 characters, mixed case, and contain at least one letter and one
+digit (symbols allowed). The default admin login is "Admin" (case
+sensitive). Enforced by internal/auth (pw_reason) at install, web setup,
+and password reset.
 
 ### D9 - Nut auth (mTLS) + at-rest encryption + login gate (locked in 2026-12-29)
 

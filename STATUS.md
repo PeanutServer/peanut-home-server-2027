@@ -2,7 +2,7 @@
 
 Source of truth for the project. Read FIRST after any crash/compaction.
 
-## STATUS: ACTIVE (2026-12-31) - D8 SHIPPED (multi-user accounts + moderation) - ALL LOCKED MILESTONES (D1-D9) DONE
+## STATUS: ACTIVE (2026-12-31) - POST-D8 POLISH SHIPPED (license, password policy, installer UX + :80 redirect) - ALL LOCKED MILESTONES (D1-D9) DONE - 77 tests
 
 Reopened 2026-12-29: closed the re-enroll hole found in the D9 security
 review. Daemon RUNNING again (/opt/peanut/peanutd, config
@@ -11,7 +11,7 @@ release 0.3.0 (local, NO remote): D9 layer 2 (at-rest encryption +
 re-enroll gate) + the new internal/p12 PKCS#12 writer (openssl-verified).
 All tests green (56). Binaries rebuilt from the release commit + DEPLOYED
 to the dev box (/opt/peanut) and LIVE-VERIFIED (health ok, integrity_ok,
-WAL; master.key + store present). RESUME POINT: D8 COMPLETE (2026-12-31) - all locked milestones D1-D9 shipped. Daemon live on s6, users table migrated, admin migrated from config, /api/machines gated (anon 401), 74 tests green. install.sh gained an s6-overlay branch (untested on a fresh install). Next: user testing.
+WAL; master.key + store present). RESUME POINT: D8 COMPLETE (2026-12-31) - all locked milestones D1-D9 shipped. Daemon live on s6, users table migrated, admin migrated from config, /api/machines gated (anon 401), 74 tests green. install.sh's s6-overlay branch + Go auto-fetch are tested end-to-end (real re-run on this box). Post-D8 polish shipped and live-verified (proprietary license, Admin/password policy, installer UX contract + :80 redirect). Next: user testing.
 Full detail in the Current state section below.
 
 ## D9 layer-1 task board (CLOSED 2026-12-30 - every item DONE, commit 53f2a3e + 8633cba)
@@ -459,6 +459,44 @@ centralized management, and complete bare-metal recovery over the LAN.
   - Not yet built (D9 layer 1 + login gate): per-nut mTLS client certs,
     cert-gated /api/login + admin endpoints, per-IP rate-limit/lockout.
   - Not yet deployed to the dev box.
+
+
+- 2026-12-31: POST-D8 POLISH (commits 7457907, 6c43968, 1176308, 16aa9b2) -
+  license, install UX contract, password policy. All deployed + live-verified.
+  - install.sh auto-fetches the official Go toolchain when the box's go is
+    missing or older than go.mod's directive (7457907) - stock Ubuntu
+    golang-go 1.18/1.22 < the tree's go 1.27. Tested end-to-end (fake
+    go 1.18 on PATH) AND on a real re-run over the live dev-box daemon.
+  - LICENSE (6c43968): proprietary (all rights reserved) + third-party
+    license notices - user decision: proprietary.
+  - Product password policy + default admin (1176308): install creates the
+    admin login "Admin" (case-sensitive); passwords must be >= 12 chars,
+    mixed case, at least one letter AND one digit (symbols allowed).
+    Enforced by internal/auth pw_reason at install, web setup, and
+    password reset.
+  - First-run UX contract (16aa9b2): install.sh asks exactly TWO questions
+    (Shell name - default PeanutServer2027; admin login/password). The pool
+    question is GONE from the installer - the web wizard requires the pool
+    instead (pool-path input prefilled /var/lib/peanut). The installer ends
+    with a completion banner: detected primary IPv4 (ip -4 route get ->
+    hostname -I -> hostname fallback), https://<IP>:9465, the
+    self-signed-cert warning, and a pointer to the wizard. Fixed the
+    "installer just dies" silent exit-127: set -euo pipefail + a missing
+    ip(8) under sudo's restricted secure_path killed the script right
+    after the selftest - every command substitution now guards with
+    || true. The daemon gained a plain-HTTP :80 redirect listener
+    (config redirect_addr, default ":80", "none"/"off" disables) bouncing
+    to the TLS dashboard; install.sh grants cap_net_bind_service (setcap,
+    best effort) and the systemd unit gets AmbientCapabilities (setcap
+    alone is blocked by NoNewPrivileges).
+  - Deployed + LIVE-VERIFIED on the dev box: install.sh --yes runs clean
+    (exit 0, full banner, IP 172.20.0.3); curl -I http://172.20.0.3/ ->
+    301 -> https://172.20.0.3:9465; daemon log "redirect: http://:80 ->
+    https://...:9465"; dashboard health green; suite 77 green.
+  Known gap (not blocking): re-running install.sh over a LIVE daemon swaps
+  the binaries but restarts nothing (systemctl --now and s6-svscanctl -a
+  both no-op on an already-active service). Fresh installs are fine; the
+  upgrade path needs an explicit restart step.
 
 ## Files
 

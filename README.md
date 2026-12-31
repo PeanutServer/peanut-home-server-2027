@@ -29,11 +29,13 @@ recovery over the LAN. A modern recreation of Windows Home Server 2011.
   an SMB share). The daemon itself never runs as root.
 - `install.sh` - idempotent installer for any stock Ubuntu 22.04+ server.
   It walks through a short questionnaire: what to call this Shell (the
-  server that holds all backups and where administration happens), the
-  admin login/password, and where the storage pool should live (local
-  folder, mounted disk, SMB share, USB drive - any POSIX path). The
-  daemon then exposes the storage pool to a browser-based admin UI
-  (Phase 6) via `/api/pool/browse`.
+  server that holds all backups and where administration happens) and the
+  admin login/password. Where the storage pool lives is chosen afterwards,
+  in the one-time web wizard (any POSIX path: local folder, mounted disk,
+  SMB share, USB drive). When it finishes it prints the exact URL to open
+  (https://<server-ip>:9465); plain http://<server> also works - it
+  redirects to the dashboard. The daemon then exposes the storage pool to
+  a browser-based admin UI (Phase 6) via `/api/pool/browse`.
 
 ## Install
 
@@ -42,10 +44,12 @@ sudo ./install.sh
 ```
 
 The installer creates the `peanut` system user, installs the binaries to
-`/opt/peanut`, asks the administrator a few questions (Shell name, admin
-login/password, storage pool location), writes `/etc/peanut/peanut.toml`
-(first run only), installs the systemd unit plus a 5-minute health-check
-timer, and runs a selftest before finishing.
+`/opt/peanut`, asks the administrator two questions (Shell name, admin
+login/password), writes `/etc/peanut/peanut.toml` (first run only),
+installs the systemd unit plus a 5-minute health-check timer, and runs a
+selftest before printing the address to open - https://<server-ip>:9465 -
+where a one-time web wizard finishes the setup, including choosing the
+storage pool.
 
 ## Quick start
 
