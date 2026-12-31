@@ -57,35 +57,59 @@ go_unusable() { # true when no go >= NEED_GO is on PATH
   [ "${have##*.}" -ge "${NEED_GO##*.}" ] && return 1
   return 0
 }
-if go_unusable; then
-  case "$(uname -m)" in
-    x86_64)        GO_TARCH=amd64 ;;
-    aarch64|arm64) GO_TARCH=arm64 ;;
-    *) echo "unsupported architecture $(uname -m): install Go ${NEED_GO}+ manually"; exit 1 ;;
-  esac
-  fetch() { if command -v curl &>/dev/null; then curl -fsSL "$1"; else wget -qO- "$1"; fi; }
-  GOVER=$(fetch "https://go.dev/VERSION?m=text" 2>/dev/null | head -1 | tr -d '[:space:]' || true)
-  case "$GOVER" in
-    go[0-9]*) ;;
-    *) echo "could not determine the latest Go release (go.dev unreachable?) - install Go ${NEED_GO}+ manually"; exit 1 ;;
-  esac
-  TMPGO=$(mktemp -d /tmp/peanut-go.XXXXXX)
-  log "downloading Go toolchain ${GOVER} (linux-${GO_TARCH})"
-  fetch "https://dl.google.com/go/${GOVER}.linux-${GO_TARCH}.tar.gz" | tar -xz -C "$TMPGO" \
-    || { echo "toolchain download failed - check internet access"; rm -rf "$TMPGO"; exit 1; }
-  PATH="$TMPGO/go/bin:$PATH"
-  trap 'rm -rf "$TMPGO"' EXIT
+# This package ships fully-static prebuilt binaries under dist/linux-<arch>/
+# (built by build-dist.sh with CGO off). When no Go toolchain is on the box we
+# install those directly - no toolchain download, no build, no internet.
+ARCH=""
+case "$(uname -m)" in
+  x86_64)        ARCH=amd64 ;;
+  aarch64|arm64) ARCH=arm64 ;;
+  *)             ARCH="$(uname -m)" ;;
+esac
+PREBUILT="$SRC_DIR/dist/linux-$ARCH"
+
+if go_unusable && [ -x "$PREBUILT/peanutd" ] && [ -x "$PREBUILT/peanut" ] && [ -x "$PREBUILT/poolctl" ]; then
+  log "no Go toolchain - installing bundled prebuilt binaries (linux/$ARCH)"
+  install -m 0755 "$PREBUILT/peanutd" "$BIN_DIR/peanutd.tmp"
+  install -m 0755 "$PREBUILT/peanut"  "$BIN_DIR/peanut.tmp"
+  install -m 0755 "$PREBUILT/poolctl" "$BIN_DIR/poolctl.tmp"
+else
+  # Build from source. Fetch the official toolchain to a temp dir first when
+  # no usable Go is present; vendor/ is committed so this also works offline.
+  if go_unusable; then
+    case "$(uname -m)" in
+      x86_64)        GO_TARCH=amd64 ;;
+      aarch64|arm64) GO_TARCH=arm64 ;;
+      *) echo "unsupported architecture $(uname -m): install Go ${NEED_GO}+ manually"; exit 1 ;;
+    esac
+    fetch() { if command -v curl &>/dev/null; then curl -fsSL "$1"; else wget -qO- "$1"; fi; }
+    GOVER=$(fetch "https://go.dev/VERSION?m=text" 2>/dev/null | head -1 | tr -d '[:space:]' || true)
+    case "$GOVER" in
+      go[0-9]*) ;;
+      *) echo "could not determine the latest Go release (go.dev unreachable?) - install Go ${NEED_GO}+ manually"; exit 1 ;;
+    esac
+    TMPGO=$(mktemp -d /tmp/peanut-go.XXXXXX)
+    log "downloading Go toolchain ${GOVER} (linux-${GO_TARCH})"
+    fetch "https://dl.google.com/go/${GOVER}.linux-${GO_TARCH}.tar.gz" | tar -xz -C "$TMPGO" \
+      || { echo "toolchain download failed - check internet access"; rm -rf "$TMPGO"; exit 1; }
+    PATH="$TMPGO/go/bin:$PATH"
+    trap 'rm -rf "$TMPGO"' EXIT
+  fi
+
+  cd "$SRC_DIR"
+  # Stamp the commit + source dir into the binaries: the web admin's
+  # "Check for updates" button compares buildCommit against upstream's
+  # head. Built outside git -> "unknown" -> the button says so.
+  GIT_SHA="$(git -C "$SRC_DIR" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+  MOD="$(sed -n 's/^module //p' go.mod | head -1)"
+  LDFLAGS="-s -w -X $MOD/internal/config.buildCommit=$GIT_SHA -X \"$MOD/internal/config.buildDir=$SRC_DIR\""
+  # CGO off => a static binary, matching the bundled dist/ builds and free of
+  # any libc-version dependency on the target (modernc sqlite is pure Go).
+  export CGO_ENABLED=0
+  go build -trimpath -ldflags "$LDFLAGS" -o "$BIN_DIR/peanutd.tmp" ./cmd/peanutd
+  go build -trimpath -ldflags "$LDFLAGS" -o "$BIN_DIR/peanut.tmp"   ./cmd/peanut
+  go build -trimpath -ldflags "$LDFLAGS" -o "$BIN_DIR/poolctl.tmp" ./cmd/poolctl
 fi
-cd "$SRC_DIR"
-# Stamp the commit + source dir into the binaries: the web admin's
-# "Check for updates" button compares buildCommit against upstream's
-# head. Built outside git -> "unknown" -> the button says so.
-GIT_SHA="$(git -C "$SRC_DIR" rev-parse --short HEAD 2>/dev/null || echo unknown)"
-MOD="$(sed -n 's/^module //p' go.mod | head -1)"
-LDFLAGS="-s -w -X $MOD/internal/config.buildCommit=$GIT_SHA -X \"$MOD/internal/config.buildDir=$SRC_DIR\""
-go build -trimpath -ldflags "$LDFLAGS" -o "$BIN_DIR/peanutd.tmp" ./cmd/peanutd
-go build -trimpath -ldflags "$LDFLAGS" -o "$BIN_DIR/peanut.tmp"   ./cmd/peanut
-go build -trimpath -ldflags "$LDFLAGS" -o "$BIN_DIR/poolctl.tmp" ./cmd/poolctl
 mkdir -p /usr/local/bin
 install -m 0755 "$BIN_DIR/peanutd.tmp" "$BIN_DIR/peanutd"
 install -m 0755 "$BIN_DIR/peanut.tmp"  "$BIN_DIR/peanut"
