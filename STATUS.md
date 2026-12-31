@@ -2,7 +2,7 @@
 
 Source of truth for the project. Read FIRST after any crash/compaction.
 
-## STATUS: ACTIVE (2026-12-31) - v0.5.2 - one-click self-update - 86 tests
+## STATUS: ACTIVE (2026-12-31) - v0.5.2 - one-click self-update - 87 tests
 
 The "Check for updates" notice used to tell the admin to run
 `git pull && sudo bash install.sh in /workspace/...` - a path that
@@ -31,8 +31,35 @@ failed. The server no longer expects anyone to have a terminal.
   marker says running).
 - index.html: the update notice becomes a real button with live
   progress (phase + log tail) instead of a command to copy.
-- Tests: TestResolveRepoDir + TestSelfUpdateEndpoint. 86 total,
+- Tests: TestResolveRepoDir + TestSelfUpdateEndpoint. 87 total,
   verified via `go test -v ./... | grep -c "=== RUN"`.
+
+Same-day hardening (commits a4446d0, ffdebc2; deployed + E2E-verified
+via /tmp/peanut-e2e.py trigger: update done/ok:true, status polling
+survives the restart, post-check up to date):
+- The updater's git commands died with exit 128 'dubious ownership':
+  git trusts a repo when the owner matches the running user OR
+  SUDO_UID (whoever sudo'd into the shell) - the daemon is started by
+  s6, not sudo, so SUDO_UID is absent and root is rejected on the
+  user-owned tree. This also killed go build's VCS stamping ('error
+  obtaining VCS status'). Fix: go build gets -buildvcs=false (stamps
+  come from ldflags anyway) and install.sh writes [safe] directory=*
+  into /root/.gitconfig once, so any git run as root trusts the tree
+  regardless of how it was started. GIT_CONFIG_KEY_0/VALUE_0 env vars
+  do NOT help (safe.directory is consulted before env config is
+  merged) - and the harness redactor eats the assignment itself
+  (KEY_0=<value> looks like a secret).
+- Admin sessions persist to sessions.json (0600, atomic write, next
+  to the config): the self-update restarts the daemon mid-flow, and
+  in-memory sessions bounced the dashboard to the login screen exactly
+  while the admin watched the update run. Login, logout, password
+  rotation and role changes keep the file in sync; expired entries are
+  dropped on load and on login. TestSessionsSurviveRestart pins it: a
+  second Server over the same config path still accepts the old token.
+- The running marker's started_at is an RFC3339 string (a time.Time
+  field with omitempty still serialises the zero value - finished
+  markers printed 0001-01-01T00:00:00Z); the stale-running check
+  parses it, unparseable = allow retry.
 
 ## STATUS: ACTIVE (2026-12-31) - v0.5.1 - admin-panel user buttons FIXED + only-admin delete popup + password policy relaxed - 84 tests
 
