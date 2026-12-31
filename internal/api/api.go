@@ -1615,10 +1615,38 @@ func (s *Server) Serve() error {
 }
 
 func displayAddr(addr string) string {
-	if addr == ":9465" {
-		return "localhost:9465"
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return addr
+	}
+	// A catch-all bind (":9465", "0.0.0.0:9465", "[::]:9465") answers on every
+	// interface, so printing "localhost" reads as wrong to anyone setting the
+	// box up from another machine. Show the address a person on the network
+	// would actually type instead.
+	if host == "" || host == "0.0.0.0" || host == "::" || host == "*" {
+		return net.JoinHostPort(primaryIPv4(), port)
 	}
 	return addr
+}
+
+// primaryIPv4 returns the IPv4 a peer on the LAN would use to reach this
+// machine: the source address of the default route (the same answer as
+// "ip -4 route get 1.1.1.1", which install.sh's banner uses), else the first
+// non-loopback LAN IPv4, else "localhost" as a last resort.
+func primaryIPv4() string {
+	if c, err := net.Dial("udp", "1.1.1.1:80"); err == nil {
+		ua, ok := c.LocalAddr().(*net.UDPAddr)
+		c.Close()
+		if ok {
+			if ip := ua.IP.To4(); ip != nil && !ip.IsLoopback() {
+				return ip.String()
+			}
+		}
+	}
+	if ips := lanIPs(); len(ips) > 0 {
+		return ips[0].String()
+	}
+	return "localhost"
 }
 
 // lanIPs returns the machine's non-loopback IPv4 addresses.
