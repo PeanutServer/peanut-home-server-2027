@@ -304,13 +304,36 @@ else
   journalctl -u peanutd -n 20 --no-pager 2>/dev/null || tail -20 /var/log/peanutd.log; exit 1
 fi
 
-# The address a person at another machine will type: the primary IPv4
-# of the default route. Fall back to hostname -I, then to the hostname.
-# The "|| true" guards matter: under set -euo pipefail a missing ip
-# (sudo's restricted secure_path) would otherwise kill the script
-# silently right here - the "installer just dies" moment.
-IP="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src"){print $(i+1); exit}}' || true)"
-[ -n "$IP" ] || IP="$(hostname -I 2>/dev/null | awk '{print $1}' || true)"
+# The address a person at another machine will type. Nobody reaches the
+# Shell from 127.0.0.1/"localhost", so every candidate is checked and
+# loopback is refused. Chain: primary IPv4 of the default route -> any
+# global IPv4 on a real interface -> hostname -I (non-loopback) -> the
+# hostname as a last resort. The "|| true" guards matter: under
+# set -euo pipefail a missing ip(8) under sudo's restricted secure_path
+# would otherwise kill the script silently right here - the "installer
+# just dies" moment. ip(8) lives in /sbin, which sudo's PATH may hide,
+# so probe the usual locations explicitly as well.
+not_loopback() { case "$1" in ""|127.*) return 1 ;; *) return 0 ;; esac; }
+IPBIN="$(command -v ip 2>/dev/null || true)"
+if [ -z "$IPBIN" ]; then
+  for c in /sbin/ip /usr/sbin/ip /bin/ip; do
+    if [ -x "$c" ]; then IPBIN="$c"; break; fi
+  done
+fi
+IP=""
+if [ -n "$IPBIN" ]; then
+  cand="$("$IPBIN" -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src"){print $(i+1); exit}}' || true)"
+  not_loopback "$cand" && IP="$cand"
+  if [ -z "$IP" ]; then
+    cand="$("$IPBIN" -4 -o addr show scope global 2>/dev/null \
+      | awk '$2 !~ /^(docker|veth|br-|lo)/ {print $4}' | cut -d/ -f1 | head -1 || true)"
+    not_loopback "$cand" && IP="$cand"
+  fi
+fi
+if [ -z "$IP" ]; then
+  cand="$(hostname -I 2>/dev/null | tr ' ' '\n' | grep -v '^127\.' | head -1 || true)"
+  not_loopback "$cand" && IP="$cand"
+fi
 [ -n "$IP" ] || IP="$(hostname)"
 
 echo
