@@ -49,8 +49,14 @@ type Server struct {
 	// updater process.
 	updateLauncher func(script string, env []string) error
 	updMu          sync.Mutex
-	start          time.Time
-	mux            *http.ServeMux
+	// updCacheMu guards the 5-minute cache of the GitHub answer for
+	// GET /api/updates. A finished self-update invalidates it so the
+	// panel stops offering an update that already landed.
+	updCacheMu    sync.Mutex
+	updCachedAt   time.Time
+	updCachedBody map[string]any
+	start         time.Time
+	mux           *http.ServeMux
 	// mu guards sessions: login tokens (in-memory, dropped on restart —
 	// the dashboard re-logs in, which is fine on a LAN). Each session
 	// carries its user's id + role (D8) so requests can be tiered:
@@ -515,27 +521,22 @@ func (s *Server) routes() {
 	// Admin-gated like settings; the GitHub answer is cached for five
 	// minutes so an impatient button-mash cannot burn the
 	// unauthenticated API's 60-requests/hour rate limit.
-	var (
-		updMu   sync.Mutex
-		updAt   time.Time
-		updBody map[string]any
-	)
 	s.mux.HandleFunc("/api/updates", func(w http.ResponseWriter, r *http.Request) {
 		if !s.isAdmin(r) {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "not logged in"})
 			return
 		}
-		updMu.Lock()
-		cached, fresh := updBody, time.Since(updAt) < 5*time.Minute
-		updMu.Unlock()
+		s.updCacheMu.Lock()
+		cached, fresh := s.updCachedBody, time.Since(s.updCachedAt) < 5*time.Minute
+		s.updCacheMu.Unlock()
 		if fresh && cached != nil {
 			writeJSON(w, http.StatusOK, cached)
 			return
 		}
 		body := s.checkForUpdates()
-		updMu.Lock()
-		updAt, updBody = time.Now(), body
-		updMu.Unlock()
+		s.updCacheMu.Lock()
+		s.updCachedAt, s.updCachedBody = time.Now(), body
+		s.updCacheMu.Unlock()
 		writeJSON(w, http.StatusOK, body)
 	})
 

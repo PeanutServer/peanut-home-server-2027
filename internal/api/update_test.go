@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Self-update (update.go): repo-dir resolution and the marker
@@ -115,6 +116,13 @@ func TestSelfUpdateEndpoint(t *testing.T) {
 		t.Fatalf("second POST while running: %d", code)
 	}
 
+	// Seed a stale /api/updates cache answer; reading the done marker
+	// below must invalidate it so the panel stops offering the update.
+	s.updCacheMu.Lock()
+	s.updCachedAt = time.Now()
+	s.updCachedBody = map[string]any{"stale": true}
+	s.updCacheMu.Unlock()
+
 	// The updater finishes and flips the marker to done.
 	if err := os.WriteFile(s.updateMarkerPath(),
 		[]byte(`{"phase":"done","ok":true,"commit":"deadbeef","at":"2026-12-31T00:00:00Z"}`), 0o644); err != nil {
@@ -123,6 +131,12 @@ func TestSelfUpdateEndpoint(t *testing.T) {
 	code, body = do(t, s, "GET", "/api/update/status", "", admin)
 	if code != http.StatusOK || !strings.Contains(body, `"phase":"done"`) || !strings.Contains(body, "deadbeef") {
 		t.Fatalf("status after done: %d %s", code, body)
+	}
+	s.updCacheMu.Lock()
+	invalidated := s.updCachedAt.IsZero()
+	s.updCacheMu.Unlock()
+	if !invalidated {
+		t.Fatal("update cache not invalidated by a finished update")
 	}
 
 	// After done: a new update is allowed again.

@@ -233,5 +233,13 @@ func (s *Server) handleUpdateStatus(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"phase": "none"})
 		return
 	}
+	// A finished update invalidates the /api/updates cache so the
+	// panel stops offering an update that already landed (that cache
+	// lives 5 minutes to protect GitHub's rate limit).
+	if m.Phase == "done" || m.Phase == "failed" {
+		s.updCacheMu.Lock()
+		s.updCachedAt = time.Time{}
+		s.updCacheMu.Unlock()
+	}
 	writeJSON(w, http.StatusOK, m)
 }
