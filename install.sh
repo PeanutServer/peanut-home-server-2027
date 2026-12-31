@@ -68,6 +68,10 @@ case "$(uname -m)" in
 esac
 PREBUILT="$SRC_DIR/dist/linux-$ARCH"
 
+# A fresh box has no /opt/peanut yet - create it before either the
+# prebuilt-copy or the source-build path writes $BIN_DIR/*.tmp into it.
+install -d -m 0755 "$BIN_DIR"
+
 if go_unusable && [ -x "$PREBUILT/peanutd" ] && [ -x "$PREBUILT/peanut" ] && [ -x "$PREBUILT/poolctl" ]; then
   log "no Go toolchain - installing bundled prebuilt binaries (linux/$ARCH)"
   install -m 0755 "$PREBUILT/peanutd" "$BIN_DIR/peanutd.tmp"
