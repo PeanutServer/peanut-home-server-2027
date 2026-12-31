@@ -527,6 +527,9 @@ centralized management, and complete bare-metal recovery over the LAN.
   may hide it) -> hostname -I non-loopback -> hostname last resort.
   Six-case shim matrix under set -euo pipefail + live run all correct
   (bec06f9).
+- 2026-12-31: the center-card mascot (wizard hero / "Shell is ready" /
+  login) doubled from 84px to 168px - radius and padding scaled to
+  match. Header icon and small step icons unchanged.
 
 ## Files
 
