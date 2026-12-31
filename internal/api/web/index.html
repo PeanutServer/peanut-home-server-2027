@@ -116,7 +116,7 @@
       <input type="text" id="w-shell" placeholder="e.g. Home Shell" maxlength="40">
       <label>Admin login</label>
       <input type="text" id="w-user" placeholder="e.g. root" autocomplete="username">
-      <label>Admin password (12+ chars, mixed case, letters and numbers)</label>
+      <label>Admin password (12+ chars, letters and numbers)</label>
       <input type="password" id="w-pass" placeholder="secret" autocomplete="new-password">
     </div>
 
@@ -250,7 +250,7 @@
       <div class="addrow">
         <div style="flex:1;min-width:150px"><label>New username</label>
           <input type="text" id="u-new-name" maxlength="40"></div>
-        <div style="flex:1;min-width:150px"><label>New password (12+, mixed case, letters and numbers)</label>
+        <div style="flex:1;min-width:150px"><label>New password (12+ chars, letters and numbers)</label>
           <input type="password" id="u-new-pass" autocomplete="new-password"></div>
         <div><label>Role</label>
           <select id="u-new-role"><option value="user">user</option><option value="admin">admin</option></select></div>
@@ -293,6 +293,9 @@ let myRole="",myUser=""; // D8: the signed-in account's role gates the UI
 let tlsMode=true; // v0.5.0: HTTP Shells report tls=false - pairing UI stays dormant
 let staleDays=30;
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+// Safe interpolation into a single-quoted onclick attribute: JSON quoting
+// plus &amp;/&#39; escaping (a raw apostrophe would end the attribute).
+const jsattr=v=>JSON.stringify(v).replace(/&/g,"&amp;").replace(/'/g,"&#39;");
 const GB=n=>(n/1073741824).toFixed(1)+" GB";
 const daysAgo=ts=>{if(!ts)return"never";const d=Math.floor((Date.now()/1000-ts)/86400);
   if(d<=0)return"today";if(d===1)return"1 day ago";return d+" days ago"};
@@ -391,8 +394,8 @@ async function finishSetup(){
   const body={shell_name:$("w-shell").value.trim(),admin_user:$("w-user").value.trim(),
     password:$("w-pass").value,pool:currentPoolPath()};
   const msg=$("w-msg");
-  if(body.password.length<12||!/[A-Z]/.test(body.password)||!/[a-z]/.test(body.password)||!/[0-9]/.test(body.password)){
-    msg.textContent="password needs 12+ characters with mixed case and at least one number";msg.className="msg err";return;
+  if(body.password.length<12||!/[A-Za-z]/.test(body.password)||!/[0-9]/.test(body.password)){
+    msg.textContent="password needs 12+ characters with at least one letter and one number";msg.className="msg err";return;
   }
   if(!await ensurePoolDir(body.pool,msg))return;
   const r=await api("/api/setup",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
@@ -514,8 +517,8 @@ async function loadMachines(){
     else if(!m.last_backup){pill=`<span class="pill new">never backed up</span>`;}
     else{pill=`<span class="pill ok">fresh</span>`;}
     // D8: owner is shown to everyone; moderation actions are admin-only.
-    const act=admin?`<td><button class="rowbtn" onclick="renameMachine(${JSON.stringify(m.id)})">rename</button>`+
-      `<button class="rowbtn danger" onclick="deleteMachine(${JSON.stringify(m.id)},${JSON.stringify(m.name)})">delete</button></td>`:"";
+    const act=admin?`<td><button class="rowbtn" onclick='renameMachine(${jsattr(m.id)})'>rename</button>`+
+      `<button class="rowbtn danger" onclick='deleteMachine(${jsattr(m.id)},${jsattr(m.name)})'>delete</button></td>`:"";
     return `<tr><td>${esc(m.name)}</td><td>${esc(m.os)}</td>
       <td>${daysAgo(m.last_backup)}</td><td>${pill}</td>
       <td>${esc(m.owner_name||m.owner||"\u2014")}</td>${act}</tr>`;
@@ -546,13 +549,14 @@ async function loadUsers(){
   const tb=$("users");
   if(!Array.isArray(r.body)){tb.innerHTML="<tr><td colspan=4>"+esc(r.body.error||"")+"</td></tr>";return}
   if(r.body.length===0){tb.innerHTML="<tr><td colspan=4 style='color:var(--dim)'>no accounts yet</td></tr>";return}
+  const admins=r.body.filter(x=>x.role==="admin").length;
   tb.innerHTML=r.body.map(u=>`<tr><td>${esc(u.username)}</td>
     <td>${u.role==="admin"?'<span class="pill new">admin</span>':"user"}</td>
     <td>${u.machines}</td>
-    <td><button class="rowbtn" onclick="renameUser(${JSON.stringify(u.id)})">rename</button>`+
-      `<button class="rowbtn" onclick="resetUserPass(${JSON.stringify(u.id)})">password</button>`+
-      `<button class="rowbtn" onclick="toggleRole(${JSON.stringify(u.id)},${JSON.stringify(u.role)})">${u.role==="admin"?"make user":"make admin"}</button>`+
-      `<button class="rowbtn danger" onclick="deleteUser(${JSON.stringify(u.id)},${JSON.stringify(u.username)},${JSON.stringify(u.machines)})">delete</button></td></tr>`).join("");
+    <td><button class="rowbtn" onclick='renameUser(${jsattr(u.id)})'>rename</button>`+
+      `<button class="rowbtn" onclick='resetUserPass(${jsattr(u.id)})'>password</button>`+
+      `<button class="rowbtn" onclick='toggleRole(${jsattr(u.id)},${jsattr(u.role)})'>${u.role==="admin"?"make user":"make admin"}</button>`+
+      `<button class="rowbtn danger" onclick='deleteUser(${jsattr(u.id)},${jsattr(u.username)},${u.machines},${jsattr(u.role)},${admins})'>delete</button></td></tr>`).join("");
 }
 async function createUser(){
   const body={username:$("u-new-name").value.trim(),password:$("u-new-pass").value,role:$("u-new-role").value};
@@ -570,7 +574,7 @@ async function renameUser(id){
   loadUsers();
 }
 async function resetUserPass(id){
-  const pass=prompt("New password (8+ characters):");
+  const pass=prompt("New password (12+ chars, letters and numbers):");
   if(!pass)return;
   const r=await api("/api/users/"+id,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({password:pass})});
   if(r.code!==200)alert(r.body.error||"reset failed");
@@ -581,7 +585,11 @@ async function toggleRole(id,role){
   if(r.code!==200)alert(r.body.error||"role change failed");
   loadUsers();
 }
-async function deleteUser(id,name,machines){
+async function deleteUser(id,name,machines,role,adminCount){
+  if(role==="admin"&&adminCount<=1){
+    alert("Can't delete the only admin - make another account an admin first.");
+    return;
+  }
   if(!confirm("Delete account \""+name+"\"?"+(machines?" Their "+machines+" nut(s) are deleted too.":"")+
     "\nChunks another account still references survive."))return;
   const r=await api("/api/users/"+id,{method:"DELETE"});

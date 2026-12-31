@@ -59,6 +59,8 @@ func TestCheckPasswordPolicy(t *testing.T) {
 		"Longenough1x",       // 12
 		"Str0ng-Passphrase!", // symbols allowed
 		"M1xedCasePassword",
+		"alllowercase1234",  // mixed case not required
+		"ALLUPPERCASE12345", // mixed case not required
 	}
 	for _, pw := range good {
 		if err := CheckPasswordPolicy(pw); err != nil {
@@ -66,12 +68,11 @@ func TestCheckPasswordPolicy(t *testing.T) {
 		}
 	}
 	bad := []string{
-		"short1A",         // too short
-		"alllowercase12",  // no uppercase
-		"ALLUPPERCASE123", // no lowercase
-		"NodigitsHere!",   // no digit
-		"123456789012",    // no letters
-		"Passw0rdlon",     // 11 chars
+		"short1A",             // too short
+		"NodigitsHere!",       // no digit
+		"123456789012",        // no letters
+		"Passw0rdlon",         // 11 chars
+		"onlylettersandmores", // 19 chars, no digit
 	}
 	for _, pw := range bad {
 		if err := CheckPasswordPolicy(pw); err == nil {

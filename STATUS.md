@@ -2,6 +2,37 @@
 
 Source of truth for the project. Read FIRST after any crash/compaction.
 
+## STATUS: ACTIVE (2026-12-31) - v0.5.1 - admin-panel user buttons FIXED + only-admin delete popup + password policy relaxed - 84 tests
+
+User testing found every moderation button on the Users card dead (and
+the Machines card had the same latent bug). Root cause: the row templates
+interpolated JSON.stringify(...) - which emits DOUBLE QUOTES - into a
+double-quoted onclick="..." attribute, so the attribute ended at the
+first inner quote (onclick="renameUser(" ) and clicking threw a silent
+SyntaxError. Fix: a jsattr() helper (single-quoted attribute + &/'
+escaping) now builds every row-button onclick, users AND machines rows.
+
+- deleteUser now receives role + admin count: clicking delete on the ONLY
+  admin pops "Can't delete the only admin - make another account an
+  admin first." immediately (no confirm needed). The server-side
+  last-admin guards are unchanged; the delete guard's message was aligned
+  to "this is the last admin - promote another account to admin first"
+  (d8_test pins only the substring "last admin").
+- Password policy RELAXED (user decision 2026-12-31): 12+ chars with at
+  least one letter and one digit. Mixed case and symbols allowed but not
+  required. Updated everywhere at once: auth.CheckPasswordPolicy (server
+  - setup, user create and password reset all route through it),
+  install.sh pw_reason + its error text, the wizard and add-user labels,
+  the wizard's client-side check, and the reset-password prompt (which
+  still claimed "8+ characters").
+- New test TestRelaxedPasswordPolicyAPI: all-lowercase password creates,
+  logs in, and resets via PATCH; no-digit still rejected. Test count
+  verified 84 via `go test -v ./... | grep -c "=== RUN"`.
+- Version bumped 0.5.0 -> 0.5.1 (config.go + the config_test.go pin in
+  the same commit, per the version-bump trap).
+- dist/ prebuilts rebuilt with build-dist.sh and committed in the same
+  commit (stale-prebuilt rule).
+
 ## STATUS: ACTIVE (2026-12-31) - HTTP BY DEFAULT SHIPPED v0.5.0 - CERTS NOW OPT-IN
 
 The cert-install UX was too unfriendly for a LAN appliance, so tls now

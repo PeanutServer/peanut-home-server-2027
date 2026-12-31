@@ -67,25 +67,23 @@ func VerifyPassword(stored, pw string) bool {
 }
 
 // CheckPasswordPolicy enforces the product password policy: at least 12
-// characters, mixed case, and at least one letter and one digit. Symbols
-// are allowed but never required.
+// characters with at least one letter and one digit. Mixed case and
+// symbols are allowed but never required (relaxed 2026-12-31).
 func CheckPasswordPolicy(pw string) error {
 	if utf8.RuneCountInString(pw) < 12 {
 		return errors.New("password must be at least 12 characters")
 	}
-	var upper, lower, digit bool
+	var letter, digit bool
 	for _, r := range pw {
 		switch {
-		case unicode.IsUpper(r):
-			upper = true
-		case unicode.IsLower(r):
-			lower = true
+		case unicode.IsLetter(r):
+			letter = true
 		case unicode.IsDigit(r):
 			digit = true
 		}
 	}
-	if !upper || !lower {
-		return errors.New("password must mix upper and lower case letters")
+	if !letter {
+		return errors.New("password must include at least one letter")
 	}
 	if !digit {
 		return errors.New("password must include at least one number")

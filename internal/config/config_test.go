@@ -33,7 +33,7 @@ func TestOverridesFromFile(t *testing.T) {
 		c.BeaconPort != 12345 {
 		t.Fatalf("bad parse: %+v", c)
 	}
-	if c.Version() != "0.5.0" {
+	if c.Version() != "0.5.1" {
 		t.Fatalf("version = %q", c.Version())
 	}
 }

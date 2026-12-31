@@ -1180,7 +1180,7 @@ func (s *Server) routes() {
 			}
 			if u.Role == store.RoleAdmin {
 				if n, _ := s.store.RoleCount(store.RoleAdmin); n <= 1 {
-					writeJSON(w, http.StatusBadRequest, map[string]string{"error": "this is the last admin - delete another admin first"})
+					writeJSON(w, http.StatusBadRequest, map[string]string{"error": "this is the last admin - promote another account to admin first"})
 					return
 				}
 			}

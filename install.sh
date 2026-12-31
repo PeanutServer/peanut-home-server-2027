@@ -20,14 +20,13 @@ SRC_DIR="$(cd "$(dirname "$0")" && pwd)"
 log() { echo "[peanut-install] $*"; }
 
 # Product password policy, mirroring auth.CheckPasswordPolicy in the
-# daemon: 12+ characters, mixed case, at least one letter and one digit;
-# symbols allowed but never required. Echoes the first missing requirement
-# and exits non-zero when the password is invalid.
+# daemon: 12+ characters, at least one letter and one digit; mixed case
+# and symbols allowed but never required. Echoes the first missing
+# requirement and exits non-zero when the password is invalid.
 pw_reason() {
   pw="$1"
   [ "${#pw}" -ge 12 ] || { echo "at least 12 characters"; return 1; }
-  LC_ALL=C printf '%s' "$pw" | grep -q '[A-Z]' || { echo "an uppercase letter"; return 1; }
-  LC_ALL=C printf '%s' "$pw" | grep -q '[a-z]' || { echo "a lowercase letter"; return 1; }
+  LC_ALL=C printf '%s' "$pw" | grep -q '[A-Za-z]' || { echo "a letter"; return 1; }
   LC_ALL=C printf '%s' "$pw" | grep -q '[0-9]' || { echo "a number"; return 1; }
   return 0
 }
@@ -145,7 +144,7 @@ SHELL_NAME="${PEANUT_SHELL_NAME:-PeanutServer2027}"
 ADMIN_USER="${PEANUT_ADMIN_USER:-}"
 ADMIN_PASS="${PEANUT_ADMIN_PASS:-}"
 if [ -n "$ADMIN_PASS" ] && ! r="$(pw_reason "$ADMIN_PASS")"; then
-  echo "[peanut-install] ERROR: PEANUT_ADMIN_PASS needs $r (policy: 12+ chars, mixed case, letters and numbers)" >&2
+  echo "[peanut-install] ERROR: PEANUT_ADMIN_PASS needs $r (policy: 12+ chars, letters and numbers)" >&2
   exit 1
 fi
 DATA_DIR="${PEANUT_DATA_DIR:-}"

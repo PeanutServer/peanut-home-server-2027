@@ -386,3 +386,43 @@ func TestMachineModerationAPI(t *testing.T) {
 		t.Fatalf("nut survived delete: %s", body)
 	}
 }
+
+// The 2026-12-31 policy change: mixed case is no longer required. A
+// 12+ char password with at least one letter and one digit is valid
+// regardless of case; a password with no digit is still rejected.
+func TestRelaxedPasswordPolicyAPI(t *testing.T) {
+	pool := t.TempDir()
+	s, _, _ := newTestServer(t, pool)
+	admin := setupShell(t, s, pool)
+
+	// Create with an all-lowercase password: accepted.
+	code, body := postJSON(t, s, "/api/users",
+		`{"username":"lowcase","password":"alllowercase1234","role":"user"}`, admin)
+	if code != http.StatusOK {
+		t.Fatalf("create lowcase user: want 200, got %d %s", code, body)
+	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	json.Unmarshal([]byte(body), &created)
+	if created.ID == "" {
+		t.Fatalf("create response carries no id: %s", body)
+	}
+	// That password logs in.
+	loginToken(t, s, "lowcase", "alllowercase1234")
+
+	// A password with no digit is still rejected (and says so).
+	code, body = postJSON(t, s, "/api/users",
+		`{"username":"nodigit","password":"onlylettershere","role":"user"}`, admin)
+	if code != http.StatusBadRequest || !strings.Contains(body, "number") {
+		t.Fatalf("no-digit password: want 400 about a number, got %d %s", code, body)
+	}
+
+	// Resetting to another all-lowercase password via PATCH works.
+	code, body = do(t, s, "PATCH", "/api/users/"+created.ID,
+		`{"password":"lowercasepass9"}`, admin)
+	if code != http.StatusOK {
+		t.Fatalf("reset to lowercase password: want 200, got %d %s", code, body)
+	}
+	loginToken(t, s, "lowcase", "lowercasepass9")
+}
