@@ -45,6 +45,16 @@ exec >>"${PEANUT_LOG:-/tmp/peanut-update.log}" 2>&1
 log(){ echo "[peanut-update $(date -u +%FT%TZ)] $*"; }
 marker(){ printf '{"phase":"done","ok":%s,"commit":"%s","error":"%s","at":"%s"}\n' "$1" "$2" "$3" "$(date -u +%FT%TZ)" > "$RES"; }
 fail(){ log "FAILED: $1"; marker false "" "$1"; exit 1; }
+# git's dubious-ownership check compares the repo owner against the
+# running user - and trusts the repo when SUDO_UID (whoever sudo'd into
+# this shell) matches. The daemon is not started through sudo, so
+# SUDO_UID is absent here: root gets exit 128 from every git command,
+# which also breaks go build's VCS stamping. Declare all repos safe for
+# the duration of this script instead.
+export GIT_CONFIG_COUNT=1
+export GIT_CONFIG_KEY_0=***
+export GIT_CONFIG_VALUE_0='*'
+
 run_install(){ # $1 = source tree. Stock installs run the daemon as root;
                # fall back to passwordless sudo when it runs as someone else.
   if [ "$(id -u)" = 0 ]; then
@@ -89,14 +99,14 @@ fi
 // updateMarker is the JSON file the updater (and the start handler)
 // keeps in the config dir. The UI polls it through /api/update/status.
 type updateMarker struct {
-	Phase     string    `json:"phase"`
-	OK        *bool     `json:"ok,omitempty"`
-	Commit    string    `json:"commit,omitempty"`
-	Error     string    `json:"error,omitempty"`
-	From      string    `json:"from,omitempty"`
-	Repo      string    `json:"repo_dir,omitempty"`
-	StartedAt time.Time `json:"started_at,omitempty"`
-	At        string    `json:"at,omitempty"`
+	Phase     string `json:"phase"`
+	OK        *bool  `json:"ok,omitempty"`
+	Commit    string `json:"commit,omitempty"`
+	Error     string `json:"error,omitempty"`
+	From      string `json:"from,omitempty"`
+	Repo      string `json:"repo_dir,omitempty"`
+	StartedAt string `json:"started_at,omitempty"`
+	At        string `json:"at,omitempty"`
 }
 
 func (s *Server) updateDir() string        { return filepath.Dir(s.configPath) }
@@ -202,13 +212,19 @@ func (s *Server) handleUpdateStart(w http.ResponseWriter, r *http.Request) {
 	}
 	s.updMu.Lock()
 	defer s.updMu.Unlock()
-	if m, ok := s.readUpdateMarker(); ok && m.Phase == "running" && time.Since(m.StartedAt) < 10*time.Minute {
-		writeJSON(w, http.StatusConflict, map[string]string{"error": "an update is already running"})
-		return
+	if m, ok := s.readUpdateMarker(); ok && m.Phase == "running" {
+		// A running marker newer than 10 minutes means an updater is
+		// (or was very recently) in flight; an older or unparseable
+		// one means the updater died with an earlier daemon - allow a
+		// retry.
+		if t, err := time.Parse(time.RFC3339, m.StartedAt); err == nil && time.Since(t) < 10*time.Minute {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "an update is already running"})
+			return
+		}
 	}
 	repoDir := s.resolveRepoDir()
 	if err := s.writeUpdateMarker(updateMarker{
-		Phase: "running", StartedAt: time.Now(), From: s.cfg.CommitSHA(), Repo: repoDir,
+		Phase: "running", StartedAt: time.Now().UTC().Format(time.RFC3339), From: s.cfg.CommitSHA(), Repo: repoDir,
 	}); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return

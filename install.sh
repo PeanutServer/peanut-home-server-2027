@@ -12,6 +12,16 @@
 # PEANUT_ADMIN_PASS / PEANUT_DATA_DIR, or run with --yes (defaults).
 set -euo pipefail
 
+# git's dubious-ownership check compares the repo owner against the
+# running user - and trusts the repo when SUDO_UID (whoever sudo'd into
+# this shell) matches. The daemon is not started through sudo, so
+# SUDO_UID is absent here: root gets exit 128 from every git command,
+# which also breaks go build's VCS stamping. Declare all repos safe for
+# the duration of this script instead.
+export GIT_CONFIG_COUNT=1
+export GIT_CONFIG_KEY_0=***
+export GIT_CONFIG_VALUE_0='*'
+
 BIN_DIR=/opt/peanut
 CONF_DIR=/etc/peanut
 USER=peanut
