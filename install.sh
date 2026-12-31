@@ -29,7 +29,39 @@ id -u $USER &>/dev/null || useradd --system --home /var/lib/peanut --shell /usr/
 log "binary"
 # go may live outside the sudo-restricted PATH
 command -v go &>/dev/null || PATH="$PATH:/usr/local/go/bin:$HOME/go/bin"
-command -v go &>/dev/null || { echo "go toolchain needed (apt install golang-go or /usr/local/go)"; exit 1; }
+
+# The tree needs the Go version named in go.mod; stock Ubuntu's golang-go
+# (1.18 on 22.04, 1.22 on 24.04) is older. When no usable Go is on the
+# box, fetch the official toolchain to a temp dir, build with it, discard.
+NEED_GO=$(sed -n 's/^go \([0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' "$SRC_DIR/go.mod" | head -1)
+[ -n "$NEED_GO" ] || NEED_GO="1.27"
+go_unusable() { # true when no go >= NEED_GO is on PATH
+  command -v go &>/dev/null || return 0
+  have=$(go version 2>/dev/null | sed -n 's/.*go\([0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' | head -1)
+  [ -n "$have" ] || return 0
+  [ "${have%%.*}" -gt "${NEED_GO%%.*}" ] && return 1
+  [ "${have##*.}" -ge "${NEED_GO##*.}" ] && return 1
+  return 0
+}
+if go_unusable; then
+  case "$(uname -m)" in
+    x86_64)        GO_TARCH=amd64 ;;
+    aarch64|arm64) GO_TARCH=arm64 ;;
+    *) echo "unsupported architecture $(uname -m): install Go ${NEED_GO}+ manually"; exit 1 ;;
+  esac
+  fetch() { if command -v curl &>/dev/null; then curl -fsSL "$1"; else wget -qO- "$1"; fi; }
+  GOVER=$(fetch "https://go.dev/VERSION?m=text" 2>/dev/null | head -1 | tr -d '[:space:]' || true)
+  case "$GOVER" in
+    go[0-9]*) ;;
+    *) echo "could not determine the latest Go release (go.dev unreachable?) - install Go ${NEED_GO}+ manually"; exit 1 ;;
+  esac
+  TMPGO=$(mktemp -d /tmp/peanut-go.XXXXXX)
+  log "downloading Go toolchain ${GOVER} (linux-${GO_TARCH})"
+  fetch "https://dl.google.com/go/${GOVER}.linux-${GO_TARCH}.tar.gz" | tar -xz -C "$TMPGO" \
+    || { echo "toolchain download failed - check internet access"; rm -rf "$TMPGO"; exit 1; }
+  PATH="$TMPGO/go/bin:$PATH"
+  trap 'rm -rf "$TMPGO"' EXIT
+fi
 cd "$SRC_DIR"
 go build -trimpath -ldflags "-s -w" -o "$BIN_DIR/peanutd.tmp" ./cmd/peanutd
 go build -trimpath -ldflags "-s -w" -o "$BIN_DIR/peanut.tmp"   ./cmd/peanut
@@ -242,7 +274,7 @@ elif [ -x /command/s6-svscanctl ] && [ -d /etc/s6-overlay/s6-rc.d/peanut ]; then
   log "s6-overlay detected - handing peanutd to s6-rc"
   touch /var/log/peanutd.log
   chown $USER:$USER /var/log/peanutd.log
-  /command/s6-svscanctl -a || true
+  /command/s6-svscanctl -a /run/service || true
   sleep 2
   if [ ! -e /run/service/peanut/supervise ]; then
     echo "s6 service did not come up - check /var/log/peanutd.log"
