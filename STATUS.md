@@ -530,6 +530,11 @@ centralized management, and complete bare-metal recovery over the LAN.
 - 2026-12-31: the center-card mascot (wizard hero / "Shell is ready" /
   login) doubled from 84px to 168px - radius and padding scaled to
   match. Header icon and small step icons unchanged.
+- 2026-12-31: theme flipped from dark brown to a light-blue palette per
+  user request: --bg #d7e7f7 (soft light blue), white cards, dark
+  blue-slate ink, softened blue-gray borders; pea green deepened for
+  contrast on white; ok/rot/new pills and the rotten label re-tinted
+  for the light theme. Verified served CSS on the dev box (6c12679).
 
 ## Files
 
