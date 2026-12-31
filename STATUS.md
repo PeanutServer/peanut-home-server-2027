@@ -2,7 +2,7 @@
 
 Source of truth for the project. Read FIRST after any crash/compaction.
 
-## STATUS: ACTIVE (2026-12-31) - POST-D8 POLISH SHIPPED (license, password policy, installer UX + :80 redirect) + SELFTEST BAR / S6 RESTART FIX - ALL LOCKED MILESTONES (D1-D9) DONE - 77 tests
+## STATUS: ACTIVE (2026-12-31) - WEB UI REWORK SHIPPED (shell-name+version header, cert-import split from sign-in, wizard-only admin creds, pool-folder create confirmation) - ALL LOCKED MILESTONES (D1-D9) DONE - 80 tests
 
 Reopened 2026-12-29: closed the re-enroll hole found in the D9 security
 review. Daemon RUNNING again (/opt/peanut/peanutd, config
@@ -306,6 +306,27 @@ centralized management, and complete bare-metal recovery over the LAN.
   200 {"status":"ok","integrity_ok":true}; `s6-svc -r` -> new pid, health
   still green, WAL preserved. See the "S6 service" subsection under Run /
   deploy + the "S6 ROLL - COMPLETE" section below.
+
+- 2026-12-31: Web UI rework (user-requested, 4 items) - built, tests green
+  (80), deployed + live-verified. (1) HEADER: every screen now reads
+  "<shell name> Back up and Restore Server" + "v<version>" - boot() renders
+  hdr-shell/hdr-sub from GET /api/setup (which now returns shell_name +
+  version); /api/status carries Shell+Version too. (2) CERT IMPORT SPLIT:
+  the certificate/pairing import no longer blocks sign-in - it is its own
+  page with an "Import complete, continue" button that forwards to the
+  sign-in view. (3) WIZARD-ONLY ADMIN CREDS: install.sh's questionnaire now
+  asks ONLY the Shell name (admin login + password are set in the web
+  wizard, not at install); config ships admin_user/admin_hash empty and
+  migrateAdminFromConfig skips an empty hash (no phantom admin - verified:
+  it returns on empty AdminUser or AdminHash); the completion banner points
+  at the wizard for login/password/pool; the wizard prefills w-shell from
+  the config shell_name (set by install.sh) instead of clobbering it.
+  (4) POOL FOLDER CREATE: the pool picker offers to create a missing folder
+  with a Yes/No confirmation modal ("<path> doesn't exist. Create it now?
+  Yes/No") via two new public (pre-login) endpoints GET /api/pool/exists +
+  POST /api/pool/mkdir - the daemon runs as root (3c40ba4) so it can create
+  anywhere. install.sh questionnaire = 1 question. Version stays 0.3.0
+  (pinned; no release bump).
 
 - (update this section in the SAME session as the work - it is the compaction handoff)
 

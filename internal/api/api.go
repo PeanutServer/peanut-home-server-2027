@@ -348,6 +348,7 @@ func (s *Server) routes() {
 				"shell_name": s.cfg.ShellName,
 				"admin_user": s.cfg.AdminUser,
 				"pool":       s.cfg.Pool,
+				"version":    s.cfg.Version(),
 			})
 		case http.MethodPost:
 			var req struct {
@@ -1452,6 +1453,57 @@ func (s *Server) routes() {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"path": path, "parent": parent, "dirs": dirs,
 		})
+	})
+
+	s.mux.HandleFunc("/api/pool/exists", func(w http.ResponseWriter, r *http.Request) {
+		// Does a candidate pool path exist, and is it a directory? The
+		// wizard offers to create a missing folder, so it must be able
+		// to ask first. Public like /api/pool/browse: the wizard runs
+		// pre-login, before any admin exists.
+		if r.Method != http.MethodGet {
+			http.Error(w, "method", http.StatusMethodNotAllowed)
+			return
+		}
+		path := r.URL.Query().Get("path")
+		if path == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "path required"})
+			return
+		}
+		path = filepath.Clean(path)
+		st, err := os.Stat(path)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"path":   path,
+			"exists": err == nil,
+			"is_dir": err == nil && st.IsDir(),
+		})
+	})
+
+	s.mux.HandleFunc("/api/pool/mkdir", func(w http.ResponseWriter, r *http.Request) {
+		// Create a pool folder the wizard confirmed ("... does not
+		// exist. Create it now?"). The daemon runs as root, so it can
+		// create folders anywhere the admin points at. Public like
+		// /api/pool/browse: the wizard runs pre-login.
+		if r.Method != http.MethodPost {
+			http.Error(w, "method", http.StatusMethodNotAllowed)
+			return
+		}
+		var req struct {
+			Path string `json:"path"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Path == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "path required"})
+			return
+		}
+		path := filepath.Clean(req.Path)
+		if st, err := os.Stat(path); err == nil && !st.IsDir() {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "not a directory: " + path})
+			return
+		}
+		if err := os.MkdirAll(path, 0o755); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": path})
 	})
 
 	s.mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {

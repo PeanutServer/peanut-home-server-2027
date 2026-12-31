@@ -4,9 +4,9 @@
 #
 # The installer is a short questionnaire:
 #   1. name this Shell (the server where all backups are held)
-#   2. admin login + password (for the web dashboard)
-# Where backups are stored is NOT asked here: the web setup wizard
-# requires it on first sign-in (the dashboard walks through the pick).
+# Admin login + password are NOT asked here, and neither is where
+# backups are stored: the web setup wizard collects the admin login
+# + password and the storage pool on first sign-in.
 #
 # Non-interactive: set PEANUT_SHELL_NAME / PEANUT_ADMIN_USER /
 # PEANUT_ADMIN_PASS / PEANUT_DATA_DIR, or run with --yes (defaults).
@@ -138,7 +138,7 @@ install -m 0644 internal/api/mascot.png "$BIN_DIR/assets/mascot.png"
 # the questionnaire
 # ---------------------------------------------------------------
 SHELL_NAME="${PEANUT_SHELL_NAME:-PeanutServer2027}"
-ADMIN_USER="${PEANUT_ADMIN_USER:-Admin}"
+ADMIN_USER="${PEANUT_ADMIN_USER:-}"
 ADMIN_PASS="${PEANUT_ADMIN_PASS:-}"
 if [ -n "$ADMIN_PASS" ] && ! r="$(pw_reason "$ADMIN_PASS")"; then
   echo "[peanut-install] ERROR: PEANUT_ADMIN_PASS needs $r (policy: 12+ chars, mixed case, letters and numbers)" >&2
@@ -159,17 +159,10 @@ if [ "$YES" = "0" ] && [ -t 0 ]; then
   echo
   read -r -p "What would you like to call this Shell, where all of your backups are held, and administration takes place? [$SHELL_NAME] " ans
   [ -n "$ans" ] && SHELL_NAME="$ans"
-  read -r -p "Admin login (for the web dashboard on this server): [$ADMIN_USER] " ans
-  [ -n "$ans" ] && ADMIN_USER="$ans"
-  while :; do
-    read -r -s -p "Admin password (12+ chars, mixed case, letters and numbers; symbols ok): " ans; echo
-    P1="$ans"
-    read -r -s -p "Admin password (again): " ans; echo
-    if [ "$P1" != "$ans" ]; then echo "  passwords do not match - try again"; continue; fi
-    if ! r="$(pw_reason "$P1")"; then echo "  password needs $r - try again"; continue; fi
-    break
-  done
-  ADMIN_PASS="$P1"
+  echo
+  echo "Next: open the address at the end of this install in a browser."
+  echo "The web wizard asks for your admin login + password and where"
+  echo "backups live, and finishes the setup."
 fi
 
 [ -n "$DATA_DIR" ] || DATA_DIR="/var/lib/peanut"
@@ -390,7 +383,7 @@ echo "  Peanut Home Server is installed and running."
 echo "=============================================================="
 echo
 echo "  Shell name : $SHELL_NAME"
-echo "  Login      : $ADMIN_USER  (the password you just set)"
+echo "  Login      : you will set it on first sign-in (web wizard)"
 echo
 echo "  TO BEGIN SETUP, open this address in a browser on your network:"
 echo
@@ -398,8 +391,9 @@ echo "      https://$IP:9465"
 echo
 echo "  - Your browser will warn about the self-signed certificate;"
 echo "    that is expected - choose Advanced/Continue to proceed."
-echo "  - The web wizard then asks where backups live (the storage"
-echo "    pool) and finishes the setup for you."
+echo "  - The web wizard then asks for your admin login + password"
+echo "    and where backups live (the storage pool), and finishes"
+echo "    the setup for you."
 echo "  - Typing http://$IP also works - it redirects to the dashboard."
 echo
 echo "  Add a nut: on any machine, run  peanut enroll"

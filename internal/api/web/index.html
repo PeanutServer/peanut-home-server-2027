@@ -80,14 +80,24 @@
   .addrow{display:flex;gap:8px;align-items:flex-end;margin-top:14px;flex-wrap:wrap}
   .addrow label{margin:0 0 4px}
   .addrow button{margin-top:0}
+  /* folder-create confirmation (Yes/No) */
+  #ask-confirm{position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;
+    align-items:center;justify-content:center;z-index:60;padding:16px}
+  #ask-confirm.hidden{display:none}
+  .ask-box{background:var(--panel);border:1px solid var(--line);border-radius:12px;
+    padding:20px 22px;max-width:420px;width:100%}
+  #ask-msg{font-size:15px;line-height:1.5;word-break:break-word}
+  .ask-btns{display:flex;gap:10px;margin-top:18px}
+  .ask-btns button{flex:1;margin-top:0}
+  .ask-btns button.ghost{margin-left:0}
 </style>
 </head>
 <body>
 <header>
   <img src="/api/mascot" alt="Peanut">
   <div>
-    <div class="t" id="hdr-shell">Peanut Shell</div>
-    <div class="s" id="hdr-sub">home backup</div>
+    <div class="t" id="hdr-shell">Back up and Restore Server</div>
+    <div class="s" id="hdr-sub"></div>
   </div>
 </header>
 <main>
@@ -180,14 +190,22 @@
         <div class="msg" id="l-msg"></div>
         <button style="width:100%" onclick="doLogin()">Sign in</button>
 
-        <!-- D9: shown when the Shell answers a password login with 428 —
-             this browser must pair and hold a client certificate first -->
-        <div id="l-pair" class="hidden" style="width:100%;border-top:1px solid var(--line);margin-top:16px;padding-top:4px">
-          <label>Pairing code (from the Shell's screen)</label>
-          <input type="text" id="p-code" maxlength="16" autocomplete="off" placeholder="e.g. K7QM2F" onkeydown="if(event.key==='Enter')doPair()">
-          <div class="msg" id="p-msg"></div>
-          <button style="width:100%" onclick="doPair()">Get my browser certificate</button>
-        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ CERTIFICATE PAIRING (D9) ============ -->
+  <div id="cert" class="hidden">
+    <div class="card center" style="max-width:420px;margin:40px auto">
+      <img class="big" src="/api/mascot" alt="Peanut mascot">
+      <h2>Pair this browser</h2>
+      <div style="color:var(--dim);font-size:13px;max-width:440px">This Shell gives each browser its own client certificate, so signing in later needs no password. Enter the pairing code shown on the Shell's screen, download the certificate, then import it into your browser.</div>
+      <div style="width:100%">
+        <label>Pairing code (from the Shell's screen)</label>
+        <input type="text" id="p-code" maxlength="16" autocomplete="off" placeholder="e.g. K7QM2F" onkeydown="if(event.key==='Enter')doPair()">
+        <div class="msg" id="p-msg"></div>
+        <button style="width:100%" onclick="doPair()">Get my browser certificate</button>
+        <button style="width:100%" onclick="certDone()">Import complete, continue</button>
       </div>
     </div>
   </div>
@@ -286,7 +304,7 @@ async function api(path,opts){
   try{body=await r.json()}catch(e){}
   return{code:r.status,body};
 }
-function show(id){["wizard","login","app"].forEach(x=>$(x).classList.add("hidden"));$(id).classList.remove("hidden")}
+function show(id){["wizard","login","cert","app"].forEach(x=>$(x).classList.add("hidden"));$(id).classList.remove("hidden")}
 
 function poolTab(t){
   ["local","net","mapped"].forEach(x=>$("pool-"+x).classList.add("hidden"));
@@ -338,6 +356,36 @@ function currentPoolPath(){
   return "";
 }
 
+// Yes/No confirmation modal (the native confirm() only offers OK/Cancel).
+let askResolve=null;
+function askYesNo(message){
+  return new Promise(resolve=>{
+    askResolve=resolve;
+    $("ask-msg").innerHTML=message;
+    $("ask-confirm").classList.remove("hidden");
+    $("ask-yes").onclick=()=>answerAsk(true);
+    $("ask-no").onclick=()=>answerAsk(false);
+  });
+}
+function answerAsk(val){
+  $("ask-confirm").classList.add("hidden");
+  if(askResolve){const r=askResolve;askResolve=null;r(val);}
+}
+// Make sure the chosen pool folder exists; offer to create it if not.
+async function ensurePoolDir(path,msg){
+  if(!path){msg.textContent="choose a backup folder first";msg.className="msg err";return false;}
+  const r=await api("/api/pool/exists?path="+encodeURIComponent(path));
+  if(r.code===200){
+    if(r.body.exists&&r.body.is_dir)return true;
+    if(r.body.exists){msg.textContent=path+" exists but is not a folder";msg.className="msg err";return false;}
+  }
+  const yes=await askYesNo(esc(path)+" doesn't exist. Create it now?");
+  if(!yes){msg.textContent="no folder was created — pick an existing one, or run this again and choose Yes";msg.className="msg err";return false;}
+  const m=await api("/api/pool/mkdir",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({path:path})});
+  if(m.code===200&&m.body.ok)return true;
+  msg.textContent=(m.body&&m.body.error)||"could not create that folder";msg.className="msg err";return false;
+}
+
 async function finishSetup(){
   const body={shell_name:$("w-shell").value.trim(),admin_user:$("w-user").value.trim(),
     password:$("w-pass").value,pool:currentPoolPath()};
@@ -345,6 +393,7 @@ async function finishSetup(){
   if(body.password.length<12||!/[A-Z]/.test(body.password)||!/[a-z]/.test(body.password)||!/[0-9]/.test(body.password)){
     msg.textContent="password needs 12+ characters with mixed case and at least one number";msg.className="msg err";return;
   }
+  if(!await ensurePoolDir(body.pool,msg))return;
   const r=await api("/api/setup",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
   if(r.body.ok){
     if(r.body.pairing_code){
@@ -370,7 +419,7 @@ async function doLogin(){
     // D9 cert gate: this Shell wants a paired browser, not a password.
     $("l-msg").textContent=r.body.hint||r.body.error||"pair this browser first";
     $("l-msg").className="msg err";
-    $("l-pair").classList.remove("hidden");
+    show("cert");
   }
   else{$("l-msg").textContent=r.body.error||"login failed";$("l-msg").className="msg err";}
 }
@@ -390,9 +439,10 @@ async function doPair(){
   const a=document.createElement("a");a.href=url;a.download=name;
   document.body.appendChild(a);a.click();a.remove();
   setTimeout(()=>URL.revokeObjectURL(url),30000);
-  msg.innerHTML="Certificate downloaded (<b>"+esc(name)+"</b>). Import it into your browser — double-clicking the file does it on most systems — and use this password when asked:<br><b style='font-family:ui-monospace,monospace'>"+esc(r.body.password)+"</b><br>Then press Sign in.";
+  msg.innerHTML="Certificate downloaded (<b>"+esc(name)+"</b>). Import it into your browser — double-clicking the file does it on most systems — and use this password when asked:<br><b style='font-family:ui-monospace,monospace'>"+esc(r.body.password)+"</b><br>Then press <b>Import complete, continue</b> below.";
   msg.className="msg ok";
 }
+function certDone(){$("l-msg").textContent="";$("l-msg").className="msg";show("login");}
 function logout(){token="";localStorage.removeItem("peanut-token");myRole="";myUser="";boot();}
 
 // D9: re-show / rotate the browser-pairing code (admin session).
@@ -526,8 +576,8 @@ async function deleteUser(id,name,machines){
 async function loadOverview(){
   const [st,he]=await Promise.all([api("/api/status"),api("/api/health")]);
   const s=st.body,h=he.body;
-  $("hdr-shell").textContent=s.shell||"Peanut Shell";
-  $("hdr-sub").textContent=(s.hostname||"")+" · v"+s.version;
+  $("hdr-shell").textContent=(s.shell||"Peanut Shell")+" Back up and Restore Server";
+  $("hdr-sub").textContent="v"+s.version;
   staleDays=s.stale_days||30;
   $("o-version").textContent=s.version;
   $("o-pool").textContent=s.pool_set?esc(h.mountpoint||""):"(not set)";
@@ -575,12 +625,14 @@ async function boot(){
   const r=await api("/api/setup");
   if(r.code!==200){$("hdr-sub").textContent="Shell not responding";return}
   const u=r.body;
-  $("hdr-shell").textContent=u.shell_name||"Peanut Shell";
+  $("hdr-shell").textContent=(u.shell_name||"Peanut Shell")+" Back up and Restore Server";
+  $("hdr-sub").textContent=u.version?"v"+u.version:"";
   if(!u.complete){
-    // prefill only when this wizard is a re-run (admin already set):
-    // a fresh install starts blank so the name is a real choice, and
-    // typing over a prefilled value appends to it
-    $("w-shell").value=(u.admin_set&&u.shell_name)||"PeanutServer2027";
+    // carry the Shell name install.sh asked for into the wizard so it
+    // is not re-typed or clobbered on finish; the admin login + password
+    // stay blank on a fresh install (created here) and are prefilled
+    // only on a re-run (admin already set)
+    $("w-shell").value=u.shell_name||"PeanutServer2027";
     $("w-user").value=u.admin_user||"";
     if(!u.pool_set){show("wizard");}
     else{show("login");}
@@ -600,5 +652,16 @@ async function boot(){
 boot();
 setInterval(()=>{if(!$("app").classList.contains("hidden")){loadOverview();loadMachines();}},30000);
 </script>
+<!-- folder-create confirmation (Yes/No) -->
+<div id="ask-confirm" class="hidden">
+  <div class="ask-box">
+    <div id="ask-msg"></div>
+    <div class="ask-btns">
+      <button id="ask-yes">Yes</button>
+      <button id="ask-no" class="ghost">No</button>
+    </div>
+  </div>
+</div>
+
 </body>
 </html>
