@@ -2,7 +2,7 @@
 
 Source of truth for the project. Read FIRST after any crash/compaction.
 
-## STATUS: ACTIVE (2026-12-31) - POST-D8 POLISH SHIPPED (license, password policy, installer UX + :80 redirect) - ALL LOCKED MILESTONES (D1-D9) DONE - 77 tests
+## STATUS: ACTIVE (2026-12-31) - POST-D8 POLISH SHIPPED (license, password policy, installer UX + :80 redirect) + SELFTEST BAR / S6 RESTART FIX - ALL LOCKED MILESTONES (D1-D9) DONE - 77 tests
 
 Reopened 2026-12-29: closed the re-enroll hole found in the D9 security
 review. Daemon RUNNING again (/opt/peanut/peanutd, config
@@ -496,7 +496,28 @@ centralized management, and complete bare-metal recovery over the LAN.
   Known gap (not blocking): re-running install.sh over a LIVE daemon swaps
   the binaries but restarts nothing (systemctl --now and s6-svscanctl -a
   both no-op on an already-active service). Fresh installs are fine; the
-  upgrade path needs an explicit restart step.
+  upgrade path needs an explicit restart step. [CLOSED 2026-12-31 - see
+  the selftest-bar entry below.]
+
+- 2026-12-31: install.sh selftest progress bar + s6 restart/revive fix
+  (user request). The health-check wait after the questionnaire now
+  renders a star progress bar on a TTY ([
+
+******          ] N/15 - the Shell is
+  starting...), one star per retry; success replaces it with a full bar +
+  "healthy, the Shell is up"; non-TTY (CI/pipes) stays silent. The
+  failure path (15 retries exhausted) still dumps the daemon log and
+  exits 1. Also CLOSED the known gap above: the s6 branch now checks
+  s6-svstat and restarts an up service (s6-svc -r, kill-pid fallback for
+  the "supervisor not listening" quirk) or starts an administratively-
+  down one (s6-svc -u - s6-svscanctl -a does NOT revive a service that
+  was s6-svc -d'd; that is why the first live run's selftest failed
+  against a dead daemon). Live-verified on the dev box: with the service
+  down the bar animated 1->15 and the failure path fired; then down->start
+  (bar 1/15 healthy + full banner, exit 0) and up->restart (pid changed
+  2369883->2370364, health green, exit 0). Suite still 77 green;
+  fingerprint scan clean. Pre-change binaries backed up at
+  /var/backups/peanut-pre-selftestbar-20261231-135009.
 
 ## Files
 

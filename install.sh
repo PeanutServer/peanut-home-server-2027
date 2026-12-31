@@ -240,6 +240,32 @@ elif [ -x /command/s6-svscanctl ] && [ -d /etc/s6-overlay/s6-rc.d/peanut ]; then
     echo "s6 service did not come up - check /var/log/peanutd.log"
     exit 1
   fi
+  # The binaries above were just swapped: make the RUNNING daemon pick
+  # them up (restart) and revive an administratively-down service
+  # (s6-svscanctl -a does not). Without this a re-run leaves the old
+  # daemon running - or none at all - and the selftest fails on it.
+  st=$(/command/s6-svstat /run/service/peanut 2>/dev/null || true)
+  case "$st" in
+    up*)
+      log "restarting peanutd to pick up the new binaries"
+      /command/s6-svc -r /run/service/peanut || true
+      sleep 1
+      st2=$(/command/s6-svstat /run/service/peanut 2>/dev/null || true)
+      case "$st2" in
+        up*) ;;
+        *)  # "supervisor not listening" quirk: killing the pid makes
+            # svscan respawn it with the new binary
+            pid=$(pgrep -u "$USER" -x peanutd | head -1 || true)
+            [ -n "$pid" ] && kill "$pid" 2>/dev/null || true
+            ;;
+      esac
+      ;;
+    down*)
+      log "peanutd is administratively down - starting it"
+      /command/s6-svc -u /run/service/peanut || true
+      ;;
+  esac
+  sleep 2
 else
   log "no systemd, no s6 (plain container?) - starting peanutd directly"
   touch /var/log/peanutd.log
@@ -249,16 +275,34 @@ else
 fi
 
 log "selftest"
+# The Shell can take a few seconds to answer its first health check (on a
+# fresh box the self-signed CA generation alone takes a moment). While we
+# wait, show a visible progress bar - stars advancing across the screen -
+# so the pause reads as "working", not "stuck". TTY-only: pipes and log
+# files stay clean.
 ok=""
-for _ in $(seq 1 15); do
+TTY=0; [ -t 1 ] && TTY=1
+for i in $(seq 1 15); do
   out=$("$BIN_DIR/peanut" health --server https://127.0.0.1:9465 --insecure 2>/dev/null || true)
   case "$out" in
     *'"ok": true'*|*'"ok":true'*) ok=1; break ;;
   esac
+  if [ "$TTY" = 1 ]; then
+    stars=$(printf '%*s' $(( (i - 1) * 20 / 15 )) '' | tr ' ' '*')
+    printf '\r  [%-20s] %2d/15 - the Shell is starting...' "$stars" "$i"
+  fi
   sleep 1
 done
-[ -n "$ok" ] || { echo "health check failed:"
-  journalctl -u peanutd -n 20 --no-pager 2>/dev/null || tail -20 /var/log/peanutd.log; exit 1; }
+if [ -n "$ok" ]; then
+  if [ "$TTY" = 1 ]; then
+    printf '\r  [%s] %2d/15 - healthy, the Shell is up\n' \
+      "$(printf '%*s' 20 '' | tr ' ' '*')" "$i"
+  fi
+else
+  [ "$TTY" = 1 ] && printf '\n'
+  echo "health check failed:"
+  journalctl -u peanutd -n 20 --no-pager 2>/dev/null || tail -20 /var/log/peanutd.log; exit 1
+fi
 
 # The address a person at another machine will type: the primary IPv4
 # of the default route. Fall back to hostname -I, then to the hostname.
