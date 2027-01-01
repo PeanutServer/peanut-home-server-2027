@@ -1,5 +1,39 @@
 # Peanut Home Server 2027 - STATUS
 
+## 2027-01-01 00:50 UTC - update button moved to the bottom + error log + version-detection fix (deployed)
+
+User-reported: the update check said "built outside git, cannot compare
+upstream" even though the tree is a git checkout, and an update never
+seems to resolve. Both fixed, and the UI reshaped as requested.
+
+1. **Version detection was comparing an unstamped build.** install.sh
+   injects `-X .../config.buildCommit=$(git rev-parse HEAD)` at build
+   time; a plain `go build` (what the 19:43 update did) leaves it
+   "unknown", so the check could only say "built outside git". The new
+   binary is stamped fdb2de5 and the live check now reports
+   commit_known=true.
+2. **The "update available" alarm was unresolvable.** The tree carries
+   unpushed local commits, so it is AHEAD of upstream: git pull is a
+   no-op, the rebuild stamps the same sha, and the check would cry
+   wolf forever. New localAheadOf() (git merge-base --is-ancestor with
+   the safe.directory trick, so the root daemon can read the user-owned
+   tree) demotes that case to "up to date - ahead of upstream
+   (local commits)", flagged local_ahead. Live check now returns
+   update_available=false, local_ahead=true.
+3. **UI:** the Updates row moved from the Settings key-value list to a
+   section at the BOTTOM of the Settings card (below Save/Log out):
+   [Check for updates] + status. Any failed check/update now reveals
+   the tail of update.log inline - new admin-gated GET /api/update/log
+   (last 80 lines, 32 KiB cap) - instead of naming a file next to
+   peanut.toml that is invisible from the browser.
+
+Tests: 2 new (TestLocalAheadOf incl. 5 negative cases,
+TestUpdateLogEndpoint); full suite 98 pass; vet/gofmt clean.
+Deploy: code fdb2de5 + dist rebuild (amd64+arm64, stamped), backups
+/opt/peanut/*.bak-20270101-004*, daemon restarted 00:46:23, health OK,
+live /api/updates + /api/update/log + UI structure + JS syntax all
+verified.
+
 Source of truth for the project. Read FIRST after any crash/compaction.
 
 ## STATUS: ACTIVE (2027-01-01) - v0.5.3 - two-bar capacity view - 96 tests
