@@ -48,6 +48,13 @@ BIN_DIR=/opt/peanut
 CONF_DIR=/etc/peanut
 USER=peanut
 SRC_DIR="$(cd "$(dirname "$0")" && pwd)"
+# Run from the tree regardless of the caller's CWD. The daemon's
+# self-update invokes this script with its own working directory (not
+# the repo), and the repo-relative paths below - the mascot asset and
+# the go build package paths - must resolve against the tree. Without
+# this, a no-Go machine (which skips the in-branch cd) failed at the
+# mascot asset install with "cannot stat internal/api/mascot.png".
+cd "$SRC_DIR"
 
 log() { echo "[peanut-install] $*"; }
 
