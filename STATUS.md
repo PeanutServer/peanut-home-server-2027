@@ -28,6 +28,17 @@ Changes:
   round-trip (Start + BackupFrame), settings round-trip (shell_number
   3). 99 RUN lines, all packages ok. Fingerprint scan clean.
 
+Deployed + live-verified 2027-01-01 ~03:56 UTC: /opt/peanut backed up
+to /var/backups/peanut-pre056-20270101-035434, dist/linux-amd64
+peanutd+peanut+poolctl installed (build_commit re-stamped ff0f1e5),
+s6 restarted. /api/status reports v0.5.6 + shell_number 1. Browser:
+hero "Shell 1 - TestShell" / tab title "Shell 1 - TestShell - Peanut" /
+sub-line "Back up and Restore Server - v0.5.6"; Settings shows the
+"Shell number" row (value 1) and the drive row reads "Storage Drive 1 -
+/var/lib/peanut - 2608.7 GB free of 3664.0 GB (29% used)". Round-trip:
+set 2 -> header updates instantly, reverted to 1. Beacon frame on the
+wire carries "num":1.
+
 ## 2027-01-01 03:15 UTC - v0.5.5: Settings area layout fix (disjointed kv grid)
 
 User report: the latest update made the Settings area on the webpage
