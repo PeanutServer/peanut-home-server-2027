@@ -217,6 +217,7 @@ func (s *Store) migrateSchema() error {
 	hasSched := false
 	hasCertFP := false
 	hasOwner := false
+	hasScope := false
 	for rows.Next() {
 		var cid, notnull, pk int
 		var name, ctype string
@@ -239,6 +240,9 @@ func (s *Store) migrateSchema() error {
 		}
 		if name == "owner" {
 			hasOwner = true
+		}
+		if name == "backup_scope" {
+			hasScope = true
 		}
 	}
 	rows.Close()
@@ -269,6 +273,15 @@ func (s *Store) migrateSchema() error {
 		// D8: the user this nut belongs to (""). Every nut has an owner;
 		// "" just means not assigned yet.
 		if _, err := s.db.Exec(`ALTER TABLE machines ADD COLUMN owner TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
+	if !hasScope {
+		// Backup scope (v0.5.13): JSON describing what this nut backs
+		// up - "" (unconfigured) means the whole system, the general
+		// case; {"mode":"paths","paths":[...]} narrows it to specific
+		// folders/files chosen in the Shell's "configure backup".
+		if _, err := s.db.Exec(`ALTER TABLE machines ADD COLUMN backup_scope TEXT NOT NULL DEFAULT ''`); err != nil {
 			return err
 		}
 	}
@@ -322,7 +335,8 @@ CREATE TABLE IF NOT EXISTS machines (
   last_backup INTEGER NOT NULL DEFAULT 0,
   token       TEXT,
   schedule    TEXT NOT NULL DEFAULT '',
-  owner       TEXT NOT NULL DEFAULT ''
+  owner       TEXT NOT NULL DEFAULT '',
+  backup_scope TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS files (
   id      TEXT PRIMARY KEY,
@@ -781,11 +795,12 @@ type Machine struct {
 	Schedule   string
 	CertFP     string
 	Owner      string // user id this nut belongs to ("" = unassigned, D8)
+	BackupScope string // JSON scope doc; "" = unconfigured (whole system)
 }
 
 // Machines lists registered machines (oldest first).
 func (s *Store) Machines() ([]Machine, error) {
-	rows, err := s.db.Query(`SELECT id, name, os, created, last_backup, schedule, COALESCE(cert_fp,''), COALESCE(owner,'') FROM machines ORDER BY created`)
+	rows, err := s.db.Query(`SELECT id, name, os, created, last_backup, schedule, COALESCE(cert_fp,''), COALESCE(owner,''), COALESCE(backup_scope,'') FROM machines ORDER BY created`)
 	if err != nil {
 		return nil, err
 	}
@@ -793,12 +808,29 @@ func (s *Store) Machines() ([]Machine, error) {
 	out := []Machine{}
 	for rows.Next() {
 		var m Machine
-		if err := rows.Scan(&m.ID, &m.Name, &m.OS, &m.Created, &m.LastBackup, &m.Schedule, &m.CertFP, &m.Owner); err != nil {
+		if err := rows.Scan(&m.ID, &m.Name, &m.OS, &m.Created, &m.LastBackup, &m.Schedule, &m.CertFP, &m.Owner, &m.BackupScope); err != nil {
 			return nil, err
 		}
 		out = append(out, m)
 	}
 	return out, rows.Err()
+}
+
+// SetBackupScope stores a nut's backup scope JSON ("" = unconfigured,
+// which means the nut backs up the whole system by default).
+func (s *Store) SetBackupScope(id, scope string) error {
+	_, err := s.db.Exec(`UPDATE machines SET backup_scope=? WHERE id=?`, scope, id)
+	return err
+}
+
+// BackupScopeOf returns a nut's stored backup scope JSON ("" = none).
+func (s *Store) BackupScopeOf(id string) (string, error) {
+	var scope string
+	err := s.db.QueryRow(`SELECT COALESCE(backup_scope,'') FROM machines WHERE id=?`, id).Scan(&scope)
+	if err == sql.ErrNoRows {
+		return "", fmt.Errorf("no such machine %q", id)
+	}
+	return scope, err
 }
 
 // ---- D8: multi-user accounts, ownership, cascades, GC ----

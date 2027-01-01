@@ -17,7 +17,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"io/fs"
 	"net"
 	"net/http"
 	"net/url"
@@ -577,10 +576,16 @@ usage:
   peanut status                 server status (shell name, store, nuts)
   peanut health                 capacity + integrity health
   peanut machines               registered nuts
-  peanut backup <dir>           back up a directory tree into the Shell
+  peanut backup [dir]           back up into the Shell: no directory
+                                backs up the Shell's configured scope
+                                (the whole system by default); with one,
+                                just that directory
   peanut restore <path> [dest]  restore a backed-up file from the Shell
   peanut schedule <when>        tell the Shell this nut's backup schedule
-  peanut watch <dir>          listen for Shell backup nudges (D7 fallback; OS scheduler is primary)
+  peanut watch [dir]         listen for Shell backup nudges (D7 fallback;
+                             OS scheduler is primary). No directory: backs
+                             up the Shell's configured scope (whole system
+                             by default).
   peanut version                client version
   peanut help                   this help
 
@@ -899,82 +904,7 @@ type backupStats struct {
 // objects, registers them in the Shell's file index, and stamps the
 // machine's last-backup. Shared by the one-shot `peanut backup` CLI and
 // the persistent `peanut watch` fallback listener.
-func runBackup(absDir, server, token string, client *http.Client) (backupStats, error) {
-	var st backupStats
-	uploaded := map[string]bool{}
-	m := loadManifest()
-	werr := filepath.WalkDir(absDir, func(p string, d fs.DirEntry, werr error) error {
-		if werr != nil {
-			return nil
-		}
-		if d.IsDir() || d.Type()&fs.ModeSymlink != 0 {
-			return nil
-		}
-		info, ierr := d.Info()
-		if ierr != nil {
-			return nil
-		}
-		rel, rerr := filepath.Rel(absDir, p)
-		if rerr != nil {
-			return nil
-		}
-		mtime := info.ModTime().Unix()
-		size := info.Size()
-		if e, ok := m[p]; ok && e.Mtime == mtime && e.Size == size {
-			st.FilesSkipped++
-			return nil
-		}
-		objects, nc, dc, nb, uerr := backupFile(client, server, token, p, uploaded)
-		if uerr != nil {
-			return uerr
-		}
-		payload, _ := json.Marshal(map[string]any{
-			"path": rel, "mtime": mtime, "size": size, "objects": objects,
-		})
-		resp, perr := authed(client, http.MethodPost,
-			strings.TrimSuffix(server, "/")+"/api/files", token, "application/json", bytes.NewReader(payload))
-		if perr != nil {
-			return perr
-		}
-		rb, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			return fmt.Errorf("register file: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(rb)))
-		}
-		st.FilesChanged++
-		st.NewChunks += nc
-		st.DupChunks += dc
-		st.NewBytes += nb
-		m[p] = manifestEntry{Mtime: mtime, Size: size, Path: rel, Objects: objects}
-		return nil
-	})
-	if werr != nil {
-		return st, werr
-	}
-	// Stamp the machine's last-backup: the Shell's schedule monitor and
-	// stale detection read it to decide when the nut is overdue.
-	resp, err := authed(client, http.MethodPost,
-		strings.TrimSuffix(server, "/")+"/api/machines/backup", token, "application/json", bytes.NewReader([]byte("{}")))
-	if err != nil {
-		return st, err
-	}
-	rb, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return st, fmt.Errorf("stamping backup: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(rb)))
-	}
-	saveManifest(m)
-	return st, nil
-}
-
 func doBackup(serverFlag, caFlag string, insecure bool, dir string) {
-	if dir == "" {
-		fatal(fmt.Errorf("usage: peanut backup <directory>"))
-	}
-	absDir, err := filepath.Abs(dir)
-	if err != nil {
-		fatal(err)
-	}
 	server, ca, token := resolvedServer(serverFlag, caFlag)
 	if server == "" {
 		fatal(fmt.Errorf("no server - run: peanut enroll, or pass --server"))
@@ -983,11 +913,18 @@ func doBackup(serverFlag, caFlag string, insecure bool, dir string) {
 		fatal(fmt.Errorf("not enrolled (no token found) - run: peanut enroll first"))
 	}
 	client := newClient(server, ca, insecure)
-	st, err := runBackup(absDir, server, token, client)
+	// No directory: back up whatever the Shell's configuration says
+	// (the whole system by default). With one: just that directory.
+	sc := scopeFor(client, server, token, dir)
+	fmt.Printf("Backing up %s into the Shell...\n", scopeLabel(sc))
+	st, warns, err := runBackupScope(sc, server, token, client)
+	for _, w := range warns {
+		fmt.Printf("  warning: %s\n", w)
+	}
 	if err != nil {
 		fatal(err)
 	}
-	fmt.Printf("Backed up %s into the Shell\n", dir)
+	fmt.Printf("Backed up into the Shell\n")
 	fmt.Printf("  files:   %d changed, %d unchanged (skipped)\n", st.FilesChanged, st.FilesSkipped)
 	fmt.Printf("  objects: %d new (%s), %d dedup hits\n", st.NewChunks, humanBytes(st.NewBytes), st.DupChunks)
 }
@@ -1090,9 +1027,10 @@ func doSchedule(serverFlag, caFlag string, insecure bool, when string) {
 // `peanut backup` on schedule (primary); this catches the case where that
 // missed - a power cycle, a scheduler that didn't fire, clock skew.
 func doWatch(insecure bool, dir string) {
-	if dir == "" {
-		fatal(fmt.Errorf("usage: peanut watch <directory>  (runs until stopped)"))
-	}
+	// The directory is optional: without one, this nut backs up
+	// whatever the Shell's configuration says (the whole system by
+	// default). With one, the argument wins - legacy units and
+	// manual watchers keep working exactly as before.
 	cfg := loadClientConfig()
 	server, ca, token := resolvedServer("", "")
 	if server == "" {
@@ -1104,9 +1042,13 @@ func doWatch(insecure bool, dir string) {
 	if cfg.Name == "" {
 		fatal(fmt.Errorf("no machine name in the client config - run: peanut enroll first"))
 	}
-	absDir, err := filepath.Abs(dir)
-	if err != nil {
-		fatal(err)
+	absDir := ""
+	if dir != "" {
+		a, err := filepath.Abs(dir)
+		if err != nil {
+			fatal(err)
+		}
+		absDir = a
 	}
 	client := newClient(server, ca, insecure)
 	conn, err := net.ListenUDP("udp4", &net.UDPAddr{Port: beacon.Port})
@@ -1116,7 +1058,13 @@ func doWatch(insecure bool, dir string) {
 	defer conn.Close()
 	beacon.SetBroadcast(conn)
 	fmt.Printf("peanut watch: listening for Shell nudges for nut %q (Ctrl-C to stop)\n", cfg.Name)
-	fmt.Printf("  backing up %s on nudge (your OS scheduler is primary)\n", absDir)
+	if absDir != "" {
+		fmt.Printf("  backing up %s on nudge (your OS scheduler is primary)\n", absDir)
+	} else if sc, ok := fetchScope(client, server, token); ok {
+		fmt.Printf("  backing up %s on nudge, per the Shell's configuration (your OS scheduler is primary)\n", scopeLabel(sc))
+	} else {
+		fmt.Printf("  backing up the Shell's configured scope on nudge (your OS scheduler is primary)\n")
+	}
 	buf := make([]byte, 1024)
 	lastNonce := ""
 	for {
@@ -1134,7 +1082,13 @@ func doWatch(insecure bool, dir string) {
 		}
 		lastNonce = ad.Nonce
 		fmt.Printf("\n[nudge %s from %s] running backup...\n", ad.Nonce, from.IP)
-		st, berr := runBackup(absDir, server, token, client)
+		// Re-fetch the scope on every nudge: a change made in the
+		// dashboard takes effect immediately, no restart needed.
+		sc := scopeFor(client, server, token, absDir)
+		st, bwarns, berr := runBackupScope(sc, server, token, client)
+		for _, w := range bwarns {
+			fmt.Printf("  warning: %s\n", w)
+		}
 		if berr != nil {
 			fmt.Printf("  backup failed: %v (will retry on the next nudge)\n", berr)
 			continue

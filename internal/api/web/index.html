@@ -92,6 +92,11 @@
   #ask-confirm{position:fixed;inset:0;background:rgba(2,10,20,.65);display:flex;
     align-items:center;justify-content:center;z-index:60;padding:16px}
   #ask-confirm.hidden{display:none}
+  #cfg-backup{position:fixed;inset:0;background:rgba(2,10,20,.65);display:flex;
+    align-items:center;justify-content:center;z-index:60;padding:16px}
+  #cfg-backup.hidden{display:none}
+  #cfg-backup label{display:block;margin-top:12px;font-size:14px;cursor:pointer}
+  #cfg-backup label input{margin-right:8px}
   .ask-box{background:var(--panel);border:1px solid var(--line);border-radius:12px;
     padding:20px 22px;max-width:420px;width:100%}
   #ask-msg{font-size:15px;line-height:1.5;word-break:break-word}
@@ -535,7 +540,7 @@ async function checkUpdates(){
   if(b.contact_failed||b.error){
     // DNS down, offline, firewall: say so plainly, keep the raw
     // error for anyone who needs to debug it.
-    el.innerHTML="Could not contact update server<br><small style=\"color:var(--dim)\">'+esc(b.error||"network or DNS problem")+"</small>";
+    el.innerHTML="Could not contact update server<br><small style=\"color:var(--dim)\">"+esc(b.error||"network or DNS problem")+"</small>";
     el.style.color="var(--warn)";updLog(true);return;
   }
   if(!b.commit_known){el.textContent="v"+b.version+" \u2014 built without a git stamp, cannot compare upstream";el.style.color="var(--warn)";updLog(true);return}
@@ -681,16 +686,18 @@ async function loadMachines(){
       "wget "+base+"/nut/debian -O peanut.deb\nsudo dpkg -i peanut.deb\npeanut</pre>"+
       "<div style='color:var(--dim);font-size:13px'>Red Hat family (Fedora, RHEL, Rocky): <code>wget "+base+"/nut/redhat -O peanut.rpm &amp;&amp; sudo rpm -i peanut.rpm</code>. Windows XP–11: download <a href='/nut/windows'>"+base+"/nut/windows</a> and double-click it. Or browse <a href='/nut/'>"+base+"/nut/</a> for every option.</div></td></tr>";
   }
-  else tb.innerHTML=r.body.map(m=>{
+  lastMachines=r.body;
+  tb.innerHTML=r.body.map(m=>{
     let pill,note;
     if(m.stale){pill=`<span class="pill rot">\u2604 rotten</span>`;note=" no new backup for "+Math.floor((Date.now()/1000-m.last_backup)/86400)+" days";}
     else if(!m.last_backup){pill=`<span class="pill new">never backed up</span>`;}
     else{pill=`<span class="pill ok">fresh</span>`;}
     // D8: owner is shown to everyone; moderation actions are admin-only.
     const act=admin?`<td><button class="rowbtn" onclick='startBackup(${jsattr(m.id)},${jsattr(m.name)})'>start backup</button>`+
+      `<button class="rowbtn" onclick='openBackupCfg(${jsattr(m.id)})'>configure backup</button>`+
       `<button class="rowbtn" onclick='renameMachine(${jsattr(m.id)})'>rename</button>`+
       `<button class="rowbtn danger" onclick='deleteMachine(${jsattr(m.id)},${jsattr(m.name)})'>delete</button></td>`:"";
-    return `<tr><td>${esc(m.name)}</td><td>${esc(m.os)}</td>
+    return `<tr><td>${esc(m.name)}<div style="color:var(--dim);font-size:12px">${esc(scopeSummary(m.scope))}</div></td><td>${esc(m.os)}</td>
       <td>${daysAgo(m.last_backup)}</td><td>${pill}</td>
       <td>${esc(m.owner_name||m.owner||"\u2014")}</td>${act}</tr>`;
   }).join("");
@@ -709,7 +716,7 @@ async function startBackup(id,name){
   const r=await api("/api/machines/backup",{method:"POST",headers:{"Content-Type":"application/json"},
     body:JSON.stringify({machine:id,trigger:true})});
   if(r.body&&r.body.nudged){
-    msg.textContent="nudged \""+name+"\" - it is running a backup now; this row refreshes when it finishes";
+    msg.textContent="nudged \"" +name+"\" - it is running a backup now (per its configured scope: whole system or the folders you chose); this row refreshes when it finishes";
     msg.className="msg ok";
     setTimeout(loadMachines,5000);
   }else{
@@ -729,6 +736,75 @@ async function deleteMachine(id,name){
   const r=await api("/api/machines/"+id,{method:"DELETE"});
   if(r.code!==200)alert(r.body.error||"delete failed");
   loadMachines();loadOverview();
+}
+
+// ---- backup scope configuration (v0.5.13) ----
+// "configure backup" chooses what a nut backs up: the entire system
+// (the general case, and the default) or specific folders/files. The
+// Shell stores the choice; the nut fetches it before every backup, so
+// changes take effect on the next run without touching the nut.
+let lastMachines=[],cbMachine=null,cbPaths=[];
+function scopeSummary(sc){
+  if(!sc||sc.mode!=="paths"||!sc.paths||!sc.paths.length)return "whole system";
+  const n=sc.paths.length;
+  return n+" folder"+(n>1?"s":"")+" chosen";
+}
+function openBackupCfg(id){
+  const m=lastMachines.find(x=>x.id===id);
+  if(!m)return;
+  cbMachine=m;
+  const sc=m.scope||{mode:"whole",paths:[]};
+  cbPaths=(sc.paths||[]).slice();
+  $("cb-title").textContent="Configure backup \u2014 "+m.name;
+  document.querySelectorAll('input[name="cb-mode"]').forEach(r=>{r.checked=(r.value===(sc.mode==="paths"?"paths":"whole"))});
+  $("cb-newpath").value="";
+  cbMode();
+  const msg=$("cb-msg");msg.textContent="";msg.className="msg";
+  $("cfg-backup").classList.remove("hidden");
+}
+function cbMode(){
+  const paths=document.querySelector('input[name="cb-mode"]:checked').value==="paths";
+  $("cb-paths").classList.toggle("hidden",!paths);
+  if(paths)renderCbPaths();
+}
+function renderCbPaths(){
+  $("cb-pathlist").innerHTML=cbPaths.length?
+    cbPaths.map((p,i)=>"<div>"+esc(p)+"<button class=\"rowbtn danger\" style=\"float:right;margin:0;padding:1px 8px\" onclick=\"cbRemovePath("+i+")\">remove</button></div>").join(""):
+    "<div style=\"color:var(--dim);cursor:default\">no paths yet \u2014 add one below</div>";
+}
+function cbAddPath(){
+  const v=$("cb-newpath").value.trim();
+  if(!v){$("cb-newpath").focus();return}
+  if(cbPaths.indexOf(v)<0)cbPaths.push(v);
+  $("cb-newpath").value="";
+  renderCbPaths();
+}
+function cbRemovePath(i){cbPaths.splice(i,1);renderCbPaths();}
+function closeBackupCfg(){$("cfg-backup").classList.add("hidden");}
+async function saveBackupCfg(andStart){
+  const msg=$("cb-msg");
+  const mode=document.querySelector('input[name="cb-mode"]:checked').value;
+  const body={mode:mode,paths:mode==="paths"?cbPaths:[]};
+  const r=await api("/api/machines/"+cbMachine.id+"/scope",{method:"PUT",
+    headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+  if(r.code!==200||!r.body||!r.body.ok){
+    msg.textContent=(r.body&&r.body.error)||("save failed (HTTP "+r.code+")");
+    msg.className="msg err";
+    return;
+  }
+  msg.textContent="saved \u2014 the nut uses this on its next backup";
+  msg.className="msg ok";
+  if(andStart){
+    const t=await api("/api/machines/backup",{method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({machine:cbMachine.id,trigger:true})});
+    if(t.body&&t.body.nudged){
+      msg.textContent="saved \u2014 nudged the nut, it is backing up now";
+    }else{
+      msg.textContent="saved \u2014 could not nudge the nut: "+((t.body&&(t.body.note||t.body.error))||("HTTP "+t.code));
+      msg.className="msg err";
+    }
+  }
+  setTimeout(()=>{closeBackupCfg();loadMachines();},1200);
 }
 
 // ---- D8 moderation: users (admin) ----
@@ -947,6 +1023,30 @@ setInterval(()=>{if(!$("app").classList.contains("hidden")){loadOverview();loadM
     <div class="ask-btns">
       <button id="ask-yes">Yes</button>
       <button id="ask-no" class="ghost">No</button>
+    </div>
+  </div>
+</div>
+
+<!-- backup scope configuration (admin) -->
+<div id="cfg-backup" class="hidden">
+  <div class="ask-box" style="max-width:560px;width:100%">
+    <div style="font-size:16px;font-weight:650" id="cb-title">Configure backup</div>
+    <div style="color:var(--dim);font-size:13px;margin-top:4px">Choose what this machine backs up into the Shell. The whole machine is backed up by default — narrow it down only if you need to.</div>
+    <label><input type="radio" name="cb-mode" value="whole" checked onclick="cbMode()"><b>Entire system</b> — everything on this machine (recommended)</label>
+    <label><input type="radio" name="cb-mode" value="paths" onclick="cbMode()"><b>Specific folders or files</b></label>
+    <div id="cb-paths" class="hidden">
+      <div id="cb-pathlist" class="dirs" style="max-height:160px"></div>
+      <div class="browse">
+        <input type="text" id="cb-newpath" placeholder="/home/you/Documents" onkeydown="if(event.key==='Enter'){event.preventDefault();cbAddPath()}">
+        <button class="rowbtn" style="margin:0" onclick="cbAddPath()">Add</button>
+      </div>
+      <div style="color:var(--dim);font-size:12px;margin-top:6px">Type a full path as it exists ON THE NUT — the Shell cannot browse the nut's disk. Folders and single files both work; missing paths are skipped with a warning.</div>
+    </div>
+    <div class="msg" id="cb-msg"></div>
+    <div class="ask-btns">
+      <button onclick="saveBackupCfg(false)">Save</button>
+      <button class="ghost" style="margin-left:8px" onclick="saveBackupCfg(true)">Save and start a backup</button>
+      <button class="ghost" onclick="closeBackupCfg()">Cancel</button>
     </div>
   </div>
 </div>

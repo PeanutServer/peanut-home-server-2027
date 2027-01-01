@@ -124,6 +124,7 @@ func New(st *store.Store, cfg *config.Config, configPath, helperPath string) *Se
 		loginFails: map[string]int{}, loginLock: map[string]time.Time{}}
 	s.loadSessions()
 	s.routes()
+	s.registerBackupScopeRoutes()
 	// D8 upgrade path: a pre-D8 Shell's single config admin becomes
 	// the first users-table row, so logins keep working after upgrade.
 	s.migrateAdminFromConfig()
@@ -1234,15 +1235,16 @@ func (s *Server) routes() {
 		}
 		now := time.Now()
 		type m struct {
-			ID         string `json:"id"`
-			Name       string `json:"name"`
-			OS         string `json:"os"`
-			Created    int64  `json:"created"`
-			LastBackup int64  `json:"last_backup"`
-			Schedule   string `json:"schedule"`
-			Stale      bool   `json:"stale"`
-			Owner      string `json:"owner"`
-			OwnerName  string `json:"owner_name"`
+			ID         string   `json:"id"`
+			Name       string   `json:"name"`
+			OS         string   `json:"os"`
+			Created    int64    `json:"created"`
+			LastBackup int64    `json:"last_backup"`
+			Schedule   string   `json:"schedule"`
+			Stale      bool     `json:"stale"`
+			Owner      string   `json:"owner"`
+			OwnerName  string   `json:"owner_name"`
+			Scope      scopeDoc `json:"scope"`
 		}
 		out := []m{}
 		for _, x := range machines {
@@ -1250,7 +1252,8 @@ func (s *Server) routes() {
 				LastBackup: x.LastBackup, Schedule: x.Schedule,
 				Stale:     store.IsStale(x.LastBackup, now),
 				Owner:     x.Owner,
-				OwnerName: userNames[x.Owner]})
+				OwnerName: userNames[x.Owner],
+				Scope:     parseScopeDoc(x.BackupScope)})
 		}
 		writeJSON(w, http.StatusOK, out)
 	})
