@@ -202,18 +202,26 @@ const nutPortalHTML = `<!doctype html>
     <div class="osh"><span class="badge">Linux</span>
       <span class="osub">Debian and Red Hat families</span></div>
 
-    <div class="famh" style="margin-bottom:6px">Next steps (same on every Linux distro):</div>
+    <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:2px">
+      <a class="big" href="/nut/debian">Download peanut.deb</a>
+      <a class="big" href="/nut/redhat">Download peanut.rpm</a>
+    </div>
+    <div class="famh">.deb &rarr; Debian family &middot; .rpm &rarr; Fedora, RHEL, Rocky</div>
+
+    <div class="famh" style="margin-bottom:6px;margin-top:14px">Next steps (same on every Linux distro):</div>
     <ol>
-      <li>Download your distro&rsquo;s package with the buttons below
-          (or copy-paste the command under each family).</li>
+      <li>Download the package for your family with the buttons above.</li>
       <li>Install it: <code>sudo dpkg -i peanut.deb</code> on the Debian
           family, <code>sudo rpm -i peanut.rpm</code> on the Red Hat family.</li>
       <li>Type <code>peanut</code> and follow the prompts &mdash; the client
           finds this Shell automatically and registers this computer.</li>
     </ol>
 
-    <div class="fam" style="border-top:none;padding-top:0;margin-top:0">
-      <div class="famh">Debian family &mdash; Debian, Ubuntu, Zorin, Linux Mint, Pop!_OS</div>
+    <div class="fam">
+      <div class="famh">Prefer the command line? Copy-paste these instead
+      (or use the per-distro buttons).</div>
+
+      <div class="famh" style="margin-top:10px">Debian family &mdash; Debian, Ubuntu, Zorin, Linux Mint, Pop!_OS</div>
       <div class="btns">
         <a href="/nut/debian">Debian</a>
         <a href="/nut/ubuntu">Ubuntu</a>
@@ -222,20 +230,16 @@ const nutPortalHTML = `<!doctype html>
         <a href="/nut/pop">Pop!_OS</a>
       </div>
       <pre>{{.DebCmd}}</pre>
-    </div>
 
-    <div class="fam">
-      <div class="famh">Red Hat family &mdash; Fedora, Red Hat Enterprise Linux (RHEL), Rocky Linux</div>
+      <div class="famh" style="margin-top:12px">Red Hat family &mdash; Fedora, Red Hat Enterprise Linux (RHEL), Rocky Linux</div>
       <div class="btns">
         <a href="/nut/redhat">Fedora</a>
         <a href="/nut/rhel">RHEL</a>
         <a href="/nut/rocky">Rocky</a>
       </div>
       <pre>{{.RpmCmd}}</pre>
-    </div>
 
-    <div class="fam">
-      <div class="famh">ARM &mdash; Raspberry Pi and friends</div>
+      <div class="famh" style="margin-top:12px">ARM &mdash; Raspberry Pi and friends</div>
       <div class="btns">
         <a href="/nut/arm64">peanut for ARM (.deb)</a>
       </div>

@@ -613,6 +613,11 @@ func TestNutPortal(t *testing.T) {
 		"sudo dpkg -i peanut.deb",
 		"sudo rpm -i peanut.rpm",
 		"Type <code>peanut</code>",
+		// Direct download buttons (the Windows-EXE pattern) for both
+		// Linux families - the .rpm must be as findable as the .deb.
+		`<a class="big" href="/nut/debian">Download peanut.deb</a>`,
+		`<a class="big" href="/nut/redhat">Download peanut.rpm</a>`,
+		"Prefer the command line?",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("portal page missing %q", want)
