@@ -1,5 +1,42 @@
 # Peanut Home Server 2027 - STATUS
 
+## 2027-01-01 01:05 UTC - install.sh: existing Shell -> Upgrade / Clean / Cancel + upgrade banner
+
+User asked that install.sh on a machine that already runs a Shell stop
+looking like a first install: confirm "Existing Peanut Server detected,
+Upgrade?" and offer clean install or cancel.
+
+1. **Detection + prompt (install.sh).** Before touching anything, the
+   installer checks /etc/peanut/peanut.toml, /var/lib/peanut/store and
+   /usr/local/bin/peanutd. Existing Shell + interactive TTY (no --yes,
+   no --clean): "[U] Upgrade (default) / [C] Clean / [N] Cancel".
+   U keeps backups/users/config; C stops the Shell, wipes the data dir
+   CONTENTS and the config (the dir itself stays - it may be a
+   mountpoint) and runs the fresh flow with the fresh-install banner;
+   N exits 0, "this machine is untouched".
+2. **Non-interactive default = upgrade.** The self-updater re-runs the
+   script with stdin=/dev/null, so it never reaches the prompt and
+   upgrades silently - the choice that never touches data. --yes
+   upgrades; new --clean forces a clean install without asking.
+3. **Upgrade banner.** The installer records the running daemon's
+   version via the public /api/status before the binary swap, and the
+   new version + setup state after the selftest. The upgrade banner
+   says "Peanut Home Server has been UPGRADED.", the shell name from
+   the kept config, "0.5.2 -> 0.5.3" when versions differ, and
+   "Backups, users and settings: untouched." Fresh/clean banner
+   unchanged.
+
+Verified live on 172.20.0.3: cancel leaves binary md5 + daemon pid
+unchanged; upgrade restarts the daemon, store intact (objects:1,
+machines:7), UPGRADED banner with TestShell; clean wipes (store_bytes
+0, setup:false) then fresh flow + banner; `install.sh </dev/null`
+upgrades silently; --clean wipes + fresh banner. TestShell restored
+via POST /api/setup. Gotcha: the admin password policy needs 12+
+characters - the 11-char one in the old skill note 400'd; live password
+is now V5rify-pass2027 (saved at
+/opt/data/cache/scratch/peanut-admin-pw.txt). bash -n clean,
+fingerprint scan clean, go build/vet/test green.
+
 ## 2027-01-01 00:50 UTC - update button moved to the bottom + error log + version-detection fix (deployed)
 
 User-reported: the update check said "built outside git, cannot compare

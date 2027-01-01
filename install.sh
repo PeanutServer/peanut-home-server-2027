@@ -2,11 +2,19 @@
 # Peanut Home Server - installer for any stock Ubuntu server (22.04+).
 # Idempotent: re-run upgrades the binary, never touches the store.
 #
-# The installer is a short questionnaire:
-#   1. name this Shell (the server where all backups are held)
-# Admin login + password are NOT asked here, and neither is where
-# backups are stored: the web setup wizard collects the admin login
-# + password and the storage pool on first sign-in.
+# On a machine that ALREADY runs a Shell, the installer asks first
+# (interactively):
+#   U (default) upgrade - keep backups, users and settings
+#   C           clean   - wipe everything, fresh install
+#   N           cancel  - change nothing and exit
+# Non-interactive runs (the self-update re-runs this with
+# stdin=/dev/null) and --yes default to upgrade. --clean forces a
+# clean install without asking.
+#
+# The fresh-install questionnaire asks exactly one question: the name
+# of this Shell (the server where all backups are held). Admin login
+# + password and the storage pool are collected by the web setup
+# wizard on first sign-in.
 #
 # Non-interactive: set PEANUT_SHELL_NAME / PEANUT_ADMIN_USER /
 # PEANUT_ADMIN_PASS / PEANUT_DATA_DIR, or run with --yes (defaults).
@@ -48,7 +56,93 @@ pw_reason() {
 [ "$(id -u)" = 0 ] || { echo "run as root (sudo)"; exit 1; }
 
 YES=0
-[ "${1:-}" = "--yes" ] && YES=1
+CLEAN=0
+for a in "$@"; do
+  case "$a" in
+    --yes)   YES=1 ;;
+    --clean) CLEAN=1 ;;
+  esac
+done
+
+# ---------------------------------------------------------------
+# Existing Shell? Upgrade, clean install, or cancel.
+#
+# A machine that already runs a Peanut Shell should not be asked the
+# first-install questions again. Interactively, offer the choice:
+#   U (default) upgrade - keep backups, users, settings
+#   C           clean   - wipe everything, fresh install
+#   N           cancel  - change nothing and exit
+# Non-interactive runs (the self-update re-runs this script with
+# stdin=/dev/null) and --yes default to upgrade - the choice that
+# never touches data. --clean forces a clean install without asking.
+# ---------------------------------------------------------------
+MODE=""
+OLD_DATA_DIR=""
+OLD_SHELL_NAME=""
+OLD_VERSION=""
+EXISTING=0
+if [ -f "$CONF_DIR/peanut.toml" ]; then
+  EXISTING=1
+  OLD_DATA_DIR=$(sed -n 's/^data_dir *= *"\([^"]*\)".*/\1/p' "$CONF_DIR/peanut.toml" | head -1 || true)
+  OLD_SHELL_NAME=$(sed -n 's/^shell_name *= *"\([^"]*\)".*/\1/p' "$CONF_DIR/peanut.toml" | head -1 || true)
+fi
+[ -d /var/lib/peanut/store ] && EXISTING=1
+[ -x "$BIN_DIR/peanutd" ] && EXISTING=1
+
+if [ "$EXISTING" = "0" ]; then
+  MODE=fresh
+elif [ "$CLEAN" = "1" ]; then
+  MODE=clean
+else
+  MODE=upgrade
+  # Interactive over an existing Shell: ask. (The self-update runs
+  # this script with stdin=/dev/null and never reaches the prompt.)
+  if [ "$YES" = "0" ] && [ -t 0 ]; then
+    echo
+    echo "=============================================================="
+    echo " Existing Peanut Shell detected"
+    echo "=============================================================="
+    echo
+    echo "  This machine already runs a Peanut Shell:"
+    echo "    config : $CONF_DIR/peanut.toml"
+    if [ -n "$OLD_DATA_DIR" ]; then
+      echo "    data   : $OLD_DATA_DIR"
+    fi
+    echo
+    echo "  [U] Upgrade   keep your backups, users and settings;"
+    echo "                install this version (default)"
+    echo "  [C] Clean     wipe everything - backups, users, settings -"
+    echo "                and set up a fresh Shell"
+    echo "  [N] Cancel    change nothing and exit"
+    echo
+    while true; do
+      ans=""
+      read -r -p "Upgrade, clean install, or cancel? [U/c/N] " ans || ans=n
+      case "$ans" in
+        ""|[Uu]|[Yy]|[Yy][Ee][Ss])      MODE=upgrade; break ;;
+        [Cc]|[Cc][Ll][Ee][Aa][Nn])      MODE=clean;   break ;;
+        [Nn]|[Nn][Oo])                  MODE=cancel;  break ;;
+        *) echo "  please answer U (upgrade), C (clean) or N (cancel)" ;;
+      esac
+    done
+    if [ "$MODE" = "cancel" ]; then
+      log "cancelled - this machine is untouched"
+      exit 0
+    fi
+  fi
+fi
+
+# Remember the version that is answering right now, so an upgrade can
+# report "0.5.2 -> 0.5.3" instead of looking like a fresh install.
+if [ "$MODE" = "upgrade" ]; then
+  ST_JSON=""
+  if command -v curl >/dev/null 2>&1; then
+    ST_JSON=$(curl -s -m 3 http://127.0.0.1:9465/api/status 2>/dev/null || true)
+  elif command -v wget >/dev/null 2>&1; then
+    ST_JSON=$(wget -q -T 3 -O - http://127.0.0.1:9465/api/status 2>/dev/null || true)
+  fi
+  OLD_VERSION=$(printf '%s' "$ST_JSON" | sed -n 's/.*"version"[^0-9]*\([0-9][0-9.]*\).*/\1/p' | head -1 || true)
+fi
 
 log "user/group"
 id -u $USER &>/dev/null || useradd --system --home /var/lib/peanut --shell /usr/sbin/nologin $USER
@@ -172,7 +266,7 @@ if [ -n "$ADMIN_PASS" ] && ! r="$(pw_reason "$ADMIN_PASS")"; then
 fi
 DATA_DIR="${PEANUT_DATA_DIR:-}"
 
-if [ "$YES" = "0" ] && [ -t 0 ]; then
+if [ "$YES" = "0" ] && [ "$MODE" != "upgrade" ] && [ -t 0 ]; then
   echo
   echo "=============================================================="
   echo " Peanut Home Server 2027 - Shell setup"
@@ -191,7 +285,14 @@ if [ "$YES" = "0" ] && [ -t 0 ]; then
   echo "backups live, and finishes the setup."
 fi
 
-[ -n "$DATA_DIR" ] || DATA_DIR="/var/lib/peanut"
+if [ -z "$DATA_DIR" ]; then
+  if [ "$MODE" = "clean" ] && [ -n "$OLD_DATA_DIR" ]; then
+    # A clean install keeps the data location, wipes its contents.
+    DATA_DIR="$OLD_DATA_DIR"
+  else
+    DATA_DIR="/var/lib/peanut"
+  fi
+fi
 
 # a raw device was picked: mount it (persistently) and use the mountpoint
 if [[ "$DATA_DIR" == /dev/* ]]; then
@@ -207,6 +308,35 @@ if [[ "$DATA_DIR" == /dev/* ]]; then
   DATA_DIR="$MNT"
 fi
 [ -d "$DATA_DIR" ] || mkdir -p "$DATA_DIR"
+
+# ---------------------------------------------------------------
+# clean install: stop the Shell, wipe the data and the config
+# ---------------------------------------------------------------
+if [ "$MODE" = "clean" ]; then
+  log "clean install - stopping the Shell, wiping $DATA_DIR + $CONF_DIR"
+  # Stop first: a running daemon holds the store open and would keep
+  # writing into the tree being wiped.
+  if [ -d /run/systemd/system ]; then
+    systemctl stop peanutd 2>/dev/null || true
+  elif [ -x /command/s6-svc ] || command -v s6-svc >/dev/null 2>&1; then
+    S6SVC=$(command -v s6-svc 2>/dev/null || echo /command/s6-svc)
+    if [ -d /run/service/peanut ]; then
+      "$S6SVC" -d /run/service/peanut 2>/dev/null || true
+    fi
+  else
+    pid=$(pgrep -x peanutd | head -1 || true)
+    [ -n "$pid" ] && kill "$pid" 2>/dev/null || true
+  fi
+  sleep 1
+  # Wipe the contents, keep the directory itself (it may be a
+  # mountpoint chosen in the wizard).
+  if [ -d "$DATA_DIR" ]; then
+    find "$DATA_DIR" -mindepth 1 -delete 2>/dev/null || true
+  fi
+  rm -f "$CONF_DIR/peanut.toml"
+  rm -rf "$CONF_DIR/certs"
+  MODE=fresh   # from here on, this IS a fresh install
+fi
 
 # ---------------------------------------------------------------
 # config
@@ -380,6 +510,20 @@ else
   journalctl -u peanutd -n 20 --no-pager 2>/dev/null || tail -20 /var/log/peanutd.log; exit 1
 fi
 
+# What is now running, for the completion banner.
+NEW_VERSION=""
+SETUP_DONE=0
+ST_JSON=""
+if command -v curl >/dev/null 2>&1; then
+  ST_JSON=$(curl -s -m 3 http://127.0.0.1:9465/api/status 2>/dev/null || true)
+elif command -v wget >/dev/null 2>&1; then
+  ST_JSON=$(wget -q -T 3 -O - http://127.0.0.1:9465/api/status 2>/dev/null || true)
+fi
+NEW_VERSION=$(printf '%s' "$ST_JSON" | sed -n 's/.*"version"[^0-9]*\([0-9][0-9.]*\).*/\1/p' | head -1 || true)
+case "$(printf '%s' "$ST_JSON" | tr -d ' ')" in
+  *'"setup":true'*) SETUP_DONE=1 ;;
+esac
+
 # The address a person at another machine will type. Nobody reaches the
 # Shell from 127.0.0.1/"localhost", so every candidate is checked and
 # loopback is refused. Chain: primary IPv4 of the default route -> any
@@ -412,27 +556,56 @@ if [ -z "$IP" ]; then
 fi
 [ -n "$IP" ] || IP="$(hostname)"
 
-echo
-echo "=============================================================="
-echo "  Peanut Home Server is installed and running."
-echo "=============================================================="
-echo
-echo "  Shell name : $SHELL_NAME"
-echo "  Login      : you will set it on first sign-in (web wizard)"
-echo
-echo "  TO BEGIN SETUP, open this address in a browser on your network:"
-echo
 URL="http://$IP:9465"
 if "$BIN_DIR/peanut" health --server "http://$IP" 2>/dev/null | grep -q '"ok"'; then
   URL="http://$IP"
 fi
-echo "      $URL"
-echo
-echo "  - No certificate warnings - the Shell speaks plain HTTP on"
-echo "    your LAN. Sign in with the login you just created."
-echo "  - The web wizard then asks for your admin login + password"
-echo "    and where backups live (the storage pool), and finishes"
-echo "    the setup for you."
-echo
-echo "  Add a nut: on any machine, run  peanut enroll"
-echo
+
+if [ "$MODE" = "upgrade" ]; then
+  echo
+  echo "=============================================================="
+  echo "  Peanut Home Server has been UPGRADED."
+  echo "=============================================================="
+  echo
+  echo "  Shell name : ${OLD_SHELL_NAME:-$SHELL_NAME}"
+  if [ -n "$OLD_VERSION" ] && [ -n "$NEW_VERSION" ] && [ "$OLD_VERSION" != "$NEW_VERSION" ]; then
+    echo "  Version    : $OLD_VERSION -> $NEW_VERSION"
+  elif [ -n "$NEW_VERSION" ]; then
+    echo "  Version    : $NEW_VERSION"
+  fi
+  echo "  Backups, users and settings: untouched."
+  echo
+  echo "  Open it in a browser on your network:"
+  echo
+  echo "      $URL"
+  echo
+  if [ "$SETUP_DONE" = "0" ]; then
+    echo "  This Shell has not finished its first-time setup yet:"
+    echo "  the web wizard asks for your admin login + password and"
+    echo "  where backups live (the storage pool)."
+    echo
+  fi
+  echo "  Add a nut: on any machine, run  peanut enroll"
+  echo
+else
+  echo
+  echo "=============================================================="
+  echo "  Peanut Home Server is installed and running."
+  echo "=============================================================="
+  echo
+  echo "  Shell name : $SHELL_NAME"
+  echo "  Login      : you will set it on first sign-in (web wizard)"
+  echo
+  echo "  TO BEGIN SETUP, open this address in a browser on your network:"
+  echo
+  echo "      $URL"
+  echo
+  echo "  - No certificate warnings - the Shell speaks plain HTTP on"
+  echo "    your LAN. Sign in with the login you just created."
+  echo "  - The web wizard then asks for your admin login + password"
+  echo "    and where backups live (the storage pool), and finishes"
+  echo "    the setup for you."
+  echo
+  echo "  Add a nut: on any machine, run  peanut enroll"
+  echo
+fi
