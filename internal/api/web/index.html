@@ -251,6 +251,7 @@
         <tbody id="machines"></tbody>
       </table>
       <div class="rotten" id="stale-note" style="margin-top:10px"></div>
+      <div class="msg" id="m-msg"></div>
     </div>
 
     <!-- D8: account moderation (admin only; shown by enterApp) -->
@@ -666,14 +667,21 @@ async function loadMachines(){
   const admin=myRole==="admin";
   if(r.code===401){tb.innerHTML="<tr><td colspan=6>session expired — log in again</td></tr>";return}
   if(!Array.isArray(r.body)){tb.innerHTML="<tr><td colspan=6>"+esc(r.body.error||"")+"</td></tr>";return}
-  if(r.body.length===0){tb.innerHTML="<tr><td colspan=6 style='color:var(--dim)'>no machines yet — run <code>peanut enroll</code> on a machine you back up</td></tr>";}
+  if(r.body.length===0){
+    const base=location.origin.replace(/:\d+$/,"")+":"+location.port;
+    tb.innerHTML="<tr><td colspan=6><div style='color:var(--dim);padding:6px 0'>no machines yet — on the machine you want to back up, run:</div>"+
+      "<pre style='background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:10px 12px;font-size:13px;white-space:pre-wrap'>"+
+      "wget "+base+"/nut/debian -O peanut.deb\nsudo dpkg -i peanut.deb\npeanut</pre>"+
+      "<div style='color:var(--dim);font-size:13px'>Red Hat family (Fedora, RHEL, Rocky): <code>wget "+base+"/nut/redhat -O peanut.rpm &amp;&amp; sudo rpm -i peanut.rpm</code>. Windows XP–11: download <a href='/nut/windows'>"+base+"/nut/windows</a> and double-click it. Or browse <a href='/nut/'>"+base+"/nut/</a> for every option.</div></td></tr>";
+  }
   else tb.innerHTML=r.body.map(m=>{
     let pill,note;
     if(m.stale){pill=`<span class="pill rot">\u2604 rotten</span>`;note=" no new backup for "+Math.floor((Date.now()/1000-m.last_backup)/86400)+" days";}
     else if(!m.last_backup){pill=`<span class="pill new">never backed up</span>`;}
     else{pill=`<span class="pill ok">fresh</span>`;}
     // D8: owner is shown to everyone; moderation actions are admin-only.
-    const act=admin?`<td><button class="rowbtn" onclick='renameMachine(${jsattr(m.id)})'>rename</button>`+
+    const act=admin?`<td><button class="rowbtn" onclick='startBackup(${jsattr(m.id)},${jsattr(m.name)})'>start backup</button>`+
+      `<button class="rowbtn" onclick='renameMachine(${jsattr(m.id)})'>rename</button>`+
       `<button class="rowbtn danger" onclick='deleteMachine(${jsattr(m.id)},${jsattr(m.name)})'>delete</button></td>`:"";
     return `<tr><td>${esc(m.name)}</td><td>${esc(m.os)}</td>
       <td>${daysAgo(m.last_backup)}</td><td>${pill}</td>
@@ -685,6 +693,23 @@ async function loadMachines(){
 }
 
 // ---- D8 moderation: nuts (admin) ----
+// "start backup" nudges the nut over the Shell's beacon channel so it
+// runs a backup NOW (the nut's own scheduler stays primary). The nut
+// stamps its last-backup time when the backup completes, so refresh
+// the table a few seconds later to catch it.
+async function startBackup(id,name){
+  const msg=$("m-msg");
+  const r=await api("/api/machines/backup",{method:"POST",headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({machine:id,trigger:true})});
+  if(r.body&&r.body.nudged){
+    msg.textContent="nudged \""+name+"\" - it is running a backup now; this row refreshes when it finishes";
+    msg.className="msg ok";
+    setTimeout(loadMachines,5000);
+  }else{
+    msg.textContent=(r.body&&(r.body.note||r.body.error))||("could not reach the nut (HTTP "+r.code+")");
+    msg.className="msg err";
+  }
+}
 async function renameMachine(id){
   const name=prompt("New name for this nut:");
   if(!name)return;

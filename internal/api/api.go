@@ -44,6 +44,11 @@ type Server struct {
 	// helperPath is the privileged helper binary (poolctl) for the
 	// root-only steps of the wizard.
 	helperPath string
+	// nudge, when set, broadcasts a backup-nudge frame for one nut
+	// over the beacon channel (the same frames the schedule monitor
+	// sends). The "start backup" button uses it to make a nut back
+	// up NOW instead of waiting for its scheduler.
+	nudge func(nut, nonce string)
 	// updMu serialises POST /api/update (one update at a time);
 	// updateLauncher is the test hook that stands in for the detached
 	// updater process.
@@ -106,6 +111,12 @@ var mascotPNG []byte
 //
 //go:embed web/index.html
 var webHTML []byte
+
+// SetNudge wires the beacon-channel nudge used by the "start backup"
+// button (POST /api/machines/backup with trigger=true). peanutd calls
+// it once at startup; a nil nudge makes the endpoint report honestly
+// that the button cannot reach the nut right now.
+func (s *Server) SetNudge(fn func(nut, nonce string)) { s.nudge = fn }
 
 func New(st *store.Store, cfg *config.Config, configPath, helperPath string) *Server {
 	s := &Server{store: st, cfg: cfg, configPath: configPath, helperPath: helperPath,
@@ -1010,6 +1021,14 @@ func (s *Server) routes() {
 		writeJSON(w, http.StatusOK, f)
 	})
 
+	// POST /api/machines/backup has two callers:
+	//   - the nut itself, after a real backup, stamps last_backup
+	//     (empty body; the machine comes from its own credentials);
+	//   - the admin's "start backup" button ({"machine":id,"trigger":
+	//     true}) nudges the nut over the beacon channel so it runs a
+	//     backup NOW. The Shell does NOT stamp here - the stamp would
+	//     claim a backup that has not happened yet; the nut stamps
+	//     when its backup completes.
 	s.mux.HandleFunc("POST /api/machines/backup", func(w http.ResponseWriter, r *http.Request) {
 		machineID, admin, ok := s.authNut(r)
 		if !ok {
@@ -1018,6 +1037,7 @@ func (s *Server) routes() {
 		}
 		var req struct {
 			Machine string `json:"machine"`
+			Trigger bool   `json:"trigger"`
 		}
 		json.NewDecoder(r.Body).Decode(&req)
 		m := machineID
@@ -1026,6 +1046,30 @@ func (s *Server) routes() {
 		}
 		if m == "" {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "machine required"})
+			return
+		}
+		if admin && req.Trigger {
+			name, _, err := s.store.Machine(m)
+			if err != nil || name == "" {
+				writeJSON(w, http.StatusNotFound, map[string]string{"error": "no such machine"})
+				return
+			}
+			if s.nudge == nil {
+				// Beacon channel unavailable: the nut still backs up
+				// on its own schedule; say so instead of pretending.
+				writeJSON(w, http.StatusOK, map[string]any{"ok": true, "nudged": false,
+					"note": "beacon channel is off - the nut will back up on its own schedule"})
+				return
+			}
+			nonceBytes := make([]byte, 8)
+			if _, err := rand.Read(nonceBytes); err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+				return
+			}
+			nonce := hex.EncodeToString(nonceBytes)
+			s.nudge(name, nonce)
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "nudged": true,
+				"machine": name, "nonce": nonce})
 			return
 		}
 		ts := time.Now().Unix()

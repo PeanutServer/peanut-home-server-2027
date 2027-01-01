@@ -79,6 +79,17 @@ func main() {
 			apiPort = n
 		}
 	}
+	// The nudge: one backup-nudge frame for a named nut on the beacon
+	// channel. The schedule monitor uses it for lapsing nuts (DESIGN
+	// D7); the dashboard's "start backup" button uses it via
+	// srv.SetNudge for an immediate backup. Send opens its own socket,
+	// so this works even when the presence beacon is switched off.
+	nudge := func(nut, nonce string) {
+		log.Printf("beacon: nudging nut %q to run its backup (nonce %s)", nut, nonce)
+		_ = beacon.Send(beacon.BackupFrame(cfg.ShellName, cfg.ShellNumber, nut, nonce, apiPort), beacon.BroadcastAddrs())
+	}
+	srv.SetNudge(nudge)
+
 	if cfg.Beacon {
 		beacon.Start(func() string { return cfg.ShellName }, func() int { return cfg.ShellNumber },
 			apiPort, beacon.Interval, beaconStop)
@@ -88,10 +99,7 @@ func main() {
 		// scheduler is primary; this nudges any nut that lapses its
 		// declared backup window, over the same beacon channel. The
 		// Shell name is read live so the wizard's rename propagates.
-		go schedule.Run(st, func(nut, nonce string) {
-			log.Printf("schedule: nudging nut %q to run its backup (nonce %s)", nut, nonce)
-			_ = beacon.Send(beacon.BackupFrame(cfg.ShellName, cfg.ShellNumber, nut, nonce, apiPort), beacon.BroadcastAddrs())
-		}, 30*time.Second, time.Now, beaconStop)
+		go schedule.Run(st, nudge, 30*time.Second, time.Now, beaconStop)
 		log.Println("schedule: nudging nuts that lapse a backup window (D7 fallback)")
 	}
 

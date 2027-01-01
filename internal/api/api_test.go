@@ -695,3 +695,79 @@ func TestNutPortal(t *testing.T) {
 		t.Errorf("HEAD /nut/windows = %d", w.Code)
 	}
 }
+
+// The "start backup" button (POST /api/machines/backup with
+// trigger=true) must nudge the nut over the beacon channel and must
+// NOT stamp last_backup - the backup has not happened yet; the nut
+// stamps when its backup completes. The nut's own stamp call (empty
+// body, nut token) keeps working exactly as before.
+func TestBackupTrigger(t *testing.T) {
+	pool := t.TempDir()
+	s, _, _ := newTestServer(t, pool)
+	postJSON(t, s, "/api/setup", `{"shell_name":"S","admin_user":"a","password":"Longenough1x","pool":"`+pool+`"}`, "")
+	admin := loginToken(t, s, "a", "Longenough1x")
+
+	code, body := postJSON(t, s, "/api/machines/enroll", `{"name":"Trigger Nut","os":"linux"}`, admin)
+	if code != http.StatusOK {
+		t.Fatalf("enroll: %d %s", code, body)
+	}
+	var en struct {
+		ID    string `json:"id"`
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal([]byte(body), &en); err != nil {
+		t.Fatalf("enroll body: %v", err)
+	}
+
+	// Capture the nudge the button fires.
+	var nudgedNut, nudgedNonce string
+	s.SetNudge(func(nut, nonce string) { nudgedNut, nudgedNonce = nut, nonce })
+
+	code, body = postJSON(t, s, "/api/machines/backup", `{"machine":"`+en.ID+`","trigger":true}`, admin)
+	if code != http.StatusOK {
+		t.Fatalf("trigger: %d %s", code, body)
+	}
+	if !strings.Contains(body, `"nudged":true`) {
+		t.Fatalf("trigger: not nudged: %s", body)
+	}
+	if nudgedNut != "Trigger Nut" || nudgedNonce == "" || !strings.Contains(body, nudgedNonce) {
+		t.Fatalf("nudge hook: nut=%q nonce=%q resp=%s", nudgedNut, nudgedNonce, body)
+	}
+
+	// The trigger must not have stamped last_backup.
+	code, body = do(t, s, "GET", "/api/machines", "", admin)
+	if code != http.StatusOK {
+		t.Fatalf("machines: %d %s", code, body)
+	}
+	var ms []struct {
+		ID         string `json:"id"`
+		LastBackup int64  `json:"last_backup"`
+	}
+	if err := json.Unmarshal([]byte(body), &ms); err != nil {
+		t.Fatalf("machines body: %v", err)
+	}
+	for _, m := range ms {
+		if m.ID == en.ID && m.LastBackup != 0 {
+			t.Fatalf("trigger stamped last_backup (%d) before any backup ran", m.LastBackup)
+		}
+	}
+
+	// The nut's own post-backup stamp still works.
+	code, body = postJSON(t, s, "/api/machines/backup", `{}`, en.Token)
+	if code != http.StatusOK {
+		t.Fatalf("nut stamp: %d %s", code, body)
+	}
+	code, body = do(t, s, "GET", "/api/machines", "", admin)
+	if err := json.Unmarshal([]byte(body), &ms); err != nil {
+		t.Fatalf("machines body: %v", err)
+	}
+	stamped := false
+	for _, m := range ms {
+		if m.ID == en.ID && m.LastBackup > 0 {
+			stamped = true
+		}
+	}
+	if !stamped {
+		t.Fatalf("nut stamp did not land: %s", body)
+	}
+}
