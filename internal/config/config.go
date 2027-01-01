@@ -33,6 +33,11 @@ type Config struct {
 	// web wizard runs (fresh installs are thin: the wizard names the
 	// Shell); an empty value falls back to the product default.
 	ShellName string `toml:"shell_name"`
+	// ShellNumber identifies this Shell among other Shells on the same
+	// LAN: a business running more than one Peanut Shell numbers them
+	// 1, 2, ... so admins (and the client's Shell picker) can tell them
+	// apart. Displayed in the admin UI and advertised on the beacon.
+	ShellNumber int `toml:"shell_number"`
 	// AdminUser/AdminHash hold the dashboard admin login (PBKDF2 hash,
 	// see internal/auth). Both empty = admin not configured (the wizard
 	// creates it).
@@ -180,6 +185,9 @@ func (c *Config) normalize() *Config {
 	if c.ShellName == "" {
 		c.ShellName = "PeanutServer2027"
 	}
+	if c.ShellNumber < 1 {
+		c.ShellNumber = 1
+	}
 	if c.Pool == "" {
 		if fi, err := os.Stat(filepath.Join(c.DataDir, "store")); err == nil && fi.IsDir() {
 			c.Pool = c.DataDir
@@ -216,7 +224,7 @@ func (c *Config) normalize() *Config {
 func (c *Config) CertsDir() string { return c.DataDir + "/certs" }
 func (c *Config) MetaPath() string { return c.DataDir + "/meta.sqlite" }
 func (c *Config) WorkDir() string  { return c.DataDir + "/work" }
-func (c *Config) Version() string  { return "0.5.5" }
+func (c *Config) Version() string  { return "0.5.6" }
 
 // Build info stamped by install.sh via -ldflags -X (see its build
 // step). "unknown" when the binary was built outside a git checkout.
@@ -255,4 +263,4 @@ func (c *Config) CommitSHA() string {
 	return buildCommit
 }
 
-func (c *Config) BuildDir() string  { return buildDir }
+func (c *Config) BuildDir() string { return buildDir }

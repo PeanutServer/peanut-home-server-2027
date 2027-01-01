@@ -248,7 +248,11 @@ func discoverShell() (serverURL, caFile string) {
 		fmt.Println("  none found — type an address.")
 	} else {
 		for i, sh := range shells {
-			fmt.Printf("  %d. %s — Shell %q, %d nuts registered\n", i+1, sh.Addr, sh.Shell, sh.Machines)
+			if sh.Num > 0 {
+				fmt.Printf("  %d. %s — Shell %d %q, %d nuts registered\n", i+1, sh.Addr, sh.Num, sh.Shell, sh.Machines)
+			} else {
+				fmt.Printf("  %d. %s — Shell %q, %d nuts registered\n", i+1, sh.Addr, sh.Shell, sh.Machines)
+			}
 		}
 	}
 	ans := prompt("Pick a shell from this list we found running on your local network (number, or an address)", "")
@@ -292,6 +296,7 @@ func discoverShell() (serverURL, caFile string) {
 type shellFound struct {
 	Addr     string // host:port
 	Shell    string
+	Num      int // the Shell's LAN number (0 = unnumbered)
 	Machines int
 }
 
@@ -325,9 +330,10 @@ func discoverShells() []shellFound {
 			defer resp.Body.Close()
 			b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 			var st struct {
-				Shell    string `json:"shell"`
-				Hostname string `json:"hostname"`
-				Store    struct {
+				Shell       string `json:"shell"`
+				ShellNumber int    `json:"shell_number"`
+				Hostname    string `json:"hostname"`
+				Store       struct {
 					Machines int `json:"machines"`
 				} `json:"store"`
 			}
@@ -339,7 +345,7 @@ func discoverShells() []shellFound {
 			if name == "" {
 				name = st.Hostname
 			}
-			ch <- res{s: shellFound{Addr: host, Shell: name, Machines: st.Store.Machines}, ok: true}
+			ch <- res{s: shellFound{Addr: host, Shell: name, Num: st.ShellNumber, Machines: st.Store.Machines}, ok: true}
 		}(ip)
 	}
 	var out []shellFound

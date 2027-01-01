@@ -14,12 +14,15 @@ func TestDefaultsWhenMissing(t *testing.T) {
 	if c.Listen != ":9465" || c.DataDir != "/var/lib/peanut" || *c.TLS != false || c.HighWaterMark != 0.9 {
 		t.Fatalf("bad defaults: %+v", c)
 	}
+	if c.ShellNumber != 1 {
+		t.Fatalf("ShellNumber default = %d, want 1", c.ShellNumber)
+	}
 }
 
 func TestOverridesFromFile(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "peanut.toml")
-	toml := "listen = \":127.0.0.1:9090\"\ndata_dir = \"/srv/peanut\"\nhostname = \"my-shell\"\ntls = false\nhigh_water_mark = 0.7\nshell_name = \"My Shell\"\nadmin_user = \"root\"\nadmin_hash = \"pbkdf2:1\"\npool = \"/srv/pool\"\nbeacon_port = 12345\n"
+	toml := "listen = \":127.0.0.1:9090\"\ndata_dir = \"/srv/peanut\"\nhostname = \"my-shell\"\ntls = false\nhigh_water_mark = 0.7\nshell_name = \"My Shell\"\nshell_number = 7\nadmin_user = \"root\"\nadmin_hash = \"pbkdf2:1\"\npool = \"/srv/pool\"\nbeacon_port = 12345\n"
 	if err := os.WriteFile(p, []byte(toml), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -33,7 +36,10 @@ func TestOverridesFromFile(t *testing.T) {
 		c.BeaconPort != 12345 {
 		t.Fatalf("bad parse: %+v", c)
 	}
-	if c.Version() != "0.5.5" {
+	if c.ShellNumber != 7 {
+		t.Fatalf("ShellNumber = %d, want 7", c.ShellNumber)
+	}
+	if c.Version() != "0.5.6" {
 		t.Fatalf("version = %q", c.Version())
 	}
 }

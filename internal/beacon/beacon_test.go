@@ -65,7 +65,7 @@ func TestStartDynamicName(t *testing.T) {
 	name.Store("First Shell")
 	stop := make(chan struct{})
 	defer close(stop)
-	Start(func() string { return name.Load().(string) }, 12345, 300*time.Millisecond, stop)
+	Start(func() string { return name.Load().(string) }, func() int { return 2 }, 12345, 300*time.Millisecond, stop)
 
 	waitFor := func(want string) {
 		t.Helper()
@@ -73,7 +73,7 @@ func TestStartDynamicName(t *testing.T) {
 		for time.Now().Before(deadline) {
 			ad, ip, err := Discover(800 * time.Millisecond)
 			if err == nil && ad.Shell == want {
-				if ad.Port != 12345 || ad.Ver != 1 || ip.String() != "127.0.0.1" {
+				if ad.Port != 12345 || ad.Ver != 1 || ad.Num != 2 || ip.String() != "127.0.0.1" {
 					t.Fatalf("bad ad: %+v ip=%s", ad, ip)
 				}
 				return
@@ -90,7 +90,7 @@ func TestStartDynamicName(t *testing.T) {
 // TestBackupFrameFields checks a nudge frame carries the right fields and
 // marshals them (an old client that only reads shell/port still works).
 func TestBackupFrameFields(t *testing.T) {
-	ad := BackupFrame("TestShell", "kitchen-pc", "cafe0001deadbeef", 9465)
+	ad := BackupFrame("TestShell", 3, "kitchen-pc", "cafe0001deadbeef", 9465)
 	if ad.Kind != KindBackup {
 		t.Fatalf("Kind = %q, want %q", ad.Kind, KindBackup)
 	}
@@ -100,7 +100,7 @@ func TestBackupFrameFields(t *testing.T) {
 	if ad.Nonce != "cafe0001deadbeef" {
 		t.Fatalf("Nonce = %q", ad.Nonce)
 	}
-	if ad.Shell != "TestShell" || ad.Port != 9465 || ad.Ver != 1 {
+	if ad.Shell != "TestShell" || ad.Num != 3 || ad.Port != 9465 || ad.Ver != 1 {
 		t.Fatalf("bad frame: %+v", ad)
 	}
 	b, err := json.Marshal(ad)
@@ -131,7 +131,7 @@ func TestDiscoverSkipsBackupNudge(t *testing.T) {
 	}()
 	time.Sleep(150 * time.Millisecond) // let the listener settle
 	// A nudge for another nut must be skipped, not "the Shell is here".
-	if err := Send(BackupFrame("TestShell", "other-nut", "deadbeefcafe0001", 9465), []string{"127.0.0.1:" + strconv.Itoa(Port)}); err != nil {
+	if err := Send(BackupFrame("TestShell", 1, "other-nut", "deadbeefcafe0001", 9465), []string{"127.0.0.1:" + strconv.Itoa(Port)}); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(250 * time.Millisecond) // let Discover read + skip the nudge

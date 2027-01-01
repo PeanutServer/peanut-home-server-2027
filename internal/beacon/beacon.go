@@ -31,6 +31,10 @@ type Ad struct {
 	Shell string `json:"shell"` // the Shell's display name
 	Port  int    `json:"port"`  // the Shell's HTTPS API port
 	Ver   int    `json:"ver"`
+	// Num is the Shell's number on its LAN (a business running more
+	// than one Shell numbers them 1, 2, ...). 0 = the Shell does not
+	// number its Shells; old clients ignore the field.
+	Num   int    `json:"num,omitempty"`
 	Kind  string `json:"kind,omitempty"`  // "" / "presence" | "backup"
 	Nut   string `json:"nut,omitempty"`   // target nut name (kind "backup")
 	Nonce string `json:"nonce,omitempty"` // unique per nudge (idempotency)
@@ -41,9 +45,11 @@ const (
 	KindBackup   = "backup" // a fallback nudge to a scheduled nut
 )
 
-// BackupFrame builds a fallback nudge frame for the named nut.
-func BackupFrame(shell, nut, nonce string, apiPort int) Ad {
-	return Ad{Shell: shell, Port: apiPort, Ver: 1, Kind: KindBackup, Nut: nut, Nonce: nonce}
+// BackupFrame builds a fallback nudge frame for the named nut. num is
+// the Shell's LAN number (0 = unnumbered); it rides along so a client
+// always knows which Shell is speaking to it.
+func BackupFrame(shell string, num int, nut, nonce string, apiPort int) Ad {
+	return Ad{Shell: shell, Num: num, Port: apiPort, Ver: 1, Kind: KindBackup, Nut: nut, Nonce: nonce}
 }
 
 // BroadcastAddrs are the frame's default destinations (host:port).
@@ -101,11 +107,12 @@ func Send(ad Ad, addrs []string) error {
 // happens in one goroutine on
 // one persistent socket. name supplies the current Shell display name
 // on every send (the setup wizard can rename the Shell while the beacon
-// is running). Failures are transient by nature on a home LAN (an
+// is running), num supplies the Shell's LAN number the same way.
+// Failures are transient by nature on a home LAN (an
 // interface flaps, a firewall blips) and are absorbed: the beacon
 // reopens its socket on a failed write and keeps going, so a hiccup at
 // boot never silences the Shell.
-func Start(name func() string, apiPort int, every time.Duration, stop <-chan struct{}) {
+func Start(name func() string, num func() int, apiPort int, every time.Duration, stop <-chan struct{}) {
 	go func() {
 		conn, err := open()
 		if err != nil {
@@ -119,7 +126,7 @@ func Start(name func() string, apiPort int, every time.Duration, stop <-chan str
 			}
 		}
 		send := func() {
-			payload, _ := json.Marshal(Ad{Shell: name(), Port: apiPort, Ver: 1})
+			payload, _ := json.Marshal(Ad{Shell: name(), Num: num(), Port: apiPort, Ver: 1})
 			for _, dst := range dsts {
 				if _, err := conn.WriteToUDP(payload, dst); err != nil {
 					if fresh, err2 := open(); err2 == nil {

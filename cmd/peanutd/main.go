@@ -80,7 +80,8 @@ func main() {
 		}
 	}
 	if cfg.Beacon {
-		beacon.Start(func() string { return cfg.ShellName }, apiPort, beacon.Interval, beaconStop)
+		beacon.Start(func() string { return cfg.ShellName }, func() int { return cfg.ShellNumber },
+			apiPort, beacon.Interval, beaconStop)
 		log.Printf("beacon: advertising every %s on udp/%d", beacon.Interval, beacon.Port)
 
 		// Backup fallback monitor (DESIGN D7): the nut's own OS
@@ -89,7 +90,7 @@ func main() {
 		// Shell name is read live so the wizard's rename propagates.
 		go schedule.Run(st, func(nut, nonce string) {
 			log.Printf("schedule: nudging nut %q to run its backup (nonce %s)", nut, nonce)
-			_ = beacon.Send(beacon.BackupFrame(cfg.ShellName, nut, nonce, apiPort), beacon.BroadcastAddrs())
+			_ = beacon.Send(beacon.BackupFrame(cfg.ShellName, cfg.ShellNumber, nut, nonce, apiPort), beacon.BroadcastAddrs())
 		}, 30*time.Second, time.Now, beaconStop)
 		log.Println("schedule: nudging nuts that lapse a backup window (D7 fallback)")
 	}

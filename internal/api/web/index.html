@@ -122,6 +122,8 @@
       <div class="step"><span class="n">1</span><b>Name your Shell &amp; create the admin login</b></div>
       <label>Shell name (what you'll call it in the tray and dashboard)</label>
       <input type="text" id="w-shell" placeholder="e.g. Home Shell" maxlength="40">
+      <label>Shell number <span style="font-weight:400;color:var(--dim)">(if your business runs more than one Peanut Shell, number them 1, 2, ... so you can tell them apart)</span></label>
+      <input type="number" id="w-shnum" min="1" max="9999" value="1" style="max-width:120px">
       <label>Admin login</label>
       <input type="text" id="w-user" placeholder="e.g. root" autocomplete="username">
       <label>Admin password (12+ chars, letters and numbers)</label>
@@ -278,6 +280,7 @@
           <label style="display:inline;margin:0"><input type="checkbox" id="s-beacon"> broadcast presence (UDP 9466)</label>
         </span>
         <span class="k">Beacon port</span><input type="number" id="s-bport" min="1" max="65535" style="max-width:120px">
+        <span class="k">Shell number</span><span><input type="number" id="s-shnum" min="1" max="9999" style="max-width:120px"> <span style="color:var(--dim);font-size:12px">numbers this Shell so you can tell it apart from other Shells</span></span>
         <span class="k" id="s-pair-k">Browser pairing</span><span id="s-pair-v">
           <span id="s-paircode" style="font-family:ui-monospace,monospace">–</span>
           <button class="ghost" style="margin:0 0 0 10px;padding:3px 10px;font-size:13px" onclick="showPairCode()">Show</button>
@@ -420,7 +423,7 @@ async function ensurePoolDir(path,msg){
 }
 
 async function finishSetup(){
-  const body={shell_name:$("w-shell").value.trim(),admin_user:$("w-user").value.trim(),
+  const body={shell_name:$("w-shell").value.trim(),shell_number:parseInt($("w-shnum").value,10)||1,admin_user:$("w-user").value.trim(),
     password:$("w-pass").value,pool:currentPoolPath()};
   const msg=$("w-msg");
   if(body.password.length<12||!/[A-Za-z]/.test(body.password)||!/[0-9]/.test(body.password)){
@@ -588,10 +591,10 @@ function renderDrives(){
     let info;
     if(d.path){
       const t=Number(d.fs_total)||0,f=Number(d.fs_free)||0;
-      info="<b>"+esc(d.path)+"</b>"+(d.online?" &middot; "+GB(f)+" free of "+GB(t)+(t>0?" ("+Math.round((t-f)/t*100)+"% used)":"")+" &middot; peanut holds "+GB(d.used_bytes||0)
+      info="<b>Storage Drive "+(i+1)+"</b> - <b>"+esc(d.path)+"</b>"+(d.online?" &middot; "+GB(f)+" free of "+GB(t)+(t>0?" ("+Math.round((t-f)/t*100)+"% used)":"")+" &middot; peanut holds "+GB(d.used_bytes||0)
         :" &middot; <span style='color:var(--bad)'>offline</span>");
     }else{
-      info="<input type='text' value='' placeholder='/mnt/newdrive' style='max-width:320px;margin:0' oninput='sDrives["+i+"].path=this.value.trim()'>";
+      info="<b>Storage Drive "+(i+1)+"</b> - <input type='text' value='' placeholder='/mnt/newdrive' style='max-width:320px;margin:0' oninput='sDrives["+i+"].path=this.value.trim()'>";
     }
     return "<div style='display:flex;gap:10px;align-items:center;margin:8px 0;flex-wrap:wrap'>"+
       "<span style='flex:1;min-width:280px'>"+info+"</span>"+
@@ -649,7 +652,7 @@ async function saveSettings(){
   }
   const hwm=Math.min(99,Math.max(50,Math.round(parseFloat($("s-hwm").value)||50)));
   const body={high_water_mark:hwm/100,beacon:$("s-beacon").checked,
-    beacon_port:parseInt($("s-bport").value,10),drives:drives};
+    beacon_port:parseInt($("s-bport").value,10),shell_number:parseInt($("s-shnum").value,10)||1,drives:drives};
   const r=await api("/api/settings",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
   const msg=$("s-msg");
   msg.textContent=r.body.ok?"saved":(r.body.error||"save failed");
@@ -750,11 +753,20 @@ async function deleteUser(id,name,machines,role,adminCount){
   loadUsers();loadMachines();loadOverview();
 }
 
+// setShellHeader paints the hero header (and the tab title) with this
+// Shell's number and name — a business running more than one Peanut
+// Shell can tell its Shells apart at a glance. The product tagline and
+// the version ride along in the sub-line.
+function setShellHeader(n,name,ver){
+  const t="Shell "+((n|0)||1)+" — "+(name||"Peanut Shell");
+  $("hdr-shell").textContent=t;
+  $("hdr-sub").textContent="Back up and Restore Server"+(ver?" · v"+ver:"");
+  document.title=t+" · Peanut";
+}
 async function loadOverview(){
   const [st,he]=await Promise.all([api("/api/status"),api("/api/health")]);
   const s=st.body,h=he.body;
-  $("hdr-shell").textContent=(s.shell||"Peanut Shell")+" Back up and Restore Server";
-  $("hdr-sub").textContent="v"+s.version;
+  setShellHeader(s.shell_number,s.shell,s.version);
   staleDays=s.stale_days||30;
   $("o-version").textContent=s.version;
   const ndrv=(h.drives||[]).length;
@@ -785,8 +797,8 @@ async function loadOverview(){
     tick.title="storage full alert: the Shell warns past "+Math.round(hwm*100)+"%";
     const bar=$("o-capbar");
     bar.classList.remove("hidden");
-    const per=drives.map(d=>{const t=Number(d.fs_total)||0,f=Number(d.fs_free)||0;
-      return d.path+": "+(t>0?GB(t-f)+" used of "+GB(t)+" ("+Math.round((t-f)/t*100)+"%)":"offline")+" \u00b7 peanut holds "+GB(d.used_bytes||0)+(d.limit_gb>0?" of "+d.limit_gb+" GB limit":" (MAX)");}).join("\n");
+    const per=drives.map((d,di)=>{const t=Number(d.fs_total)||0,f=Number(d.fs_free)||0;
+      return "Storage Drive "+(di+1)+": "+d.path+": "+(t>0?GB(t-f)+" used of "+GB(t)+" ("+Math.round((t-f)/t*100)+"%)":"offline")+" \u00b7 peanut holds "+GB(d.used_bytes||0)+(d.limit_gb>0?" of "+d.limit_gb+" GB limit":" (MAX)");}).join("\n");
     bar.title=GB(used)+" of "+GB(tot)+" used ("+pct+"%) - the Shell warns past "+Math.round(hwm*100)+"%"+(per?"\n"+per:"");
   }else if(h.disk_total>0){
     const used=h.disk_total-h.disk_free;
@@ -838,6 +850,7 @@ async function loadSettings(){
   $("s-hwm").value=Math.min(99,Math.max(50,Math.round(Number(s.high_water_mark)*100)||90));
   $("s-beacon").checked=!!s.beacon;
   $("s-bport").value=s.beacon_port;
+  $("s-shnum").value=s.shell_number||1;
   sDrives=(s.drives||[]).map(d=>Object.assign({},d));
   renderDrives();
   if(!s.helper_ok)$("s-msg").textContent="note: privileged helper not found at "+s.helper_path+" (map-drive needs it)";
@@ -868,14 +881,14 @@ async function boot(){
     const pk=document.getElementById("s-pair-k"),pv=document.getElementById("s-pair-v");
     if(pk)pk.style.display="none";if(pv)pv.style.display="none";
   }
-  $("hdr-shell").textContent=(u.shell_name||"Peanut Shell")+" Back up and Restore Server";
-  $("hdr-sub").textContent=u.version?"v"+u.version:"";
+  setShellHeader(u.shell_number,u.shell_name,u.version);
   if(!u.complete){
     // carry the Shell name install.sh asked for into the wizard so it
     // is not re-typed or clobbered on finish; the admin login + password
     // stay blank on a fresh install (created here) and are prefilled
     // only on a re-run (admin already set)
     $("w-shell").value=u.shell_name||"PeanutServer2027";
+    $("w-shnum").value=u.shell_number||1;
     $("w-user").value=u.admin_user||"";
     if(!u.pool_set){show("wizard");}
     else{show("login");}

@@ -193,11 +193,11 @@ func TestSettingsRoundTrip(t *testing.T) {
 		t.Fatalf("settings without token: want 401, got %d", code)
 	}
 	// change high water mark + beacon
-	code, body := postJSON(t, s, "/api/settings", `{"high_water_mark":0.85,"beacon":true,"beacon_port":1234}`, tok)
+	code, body := postJSON(t, s, "/api/settings", `{"high_water_mark":0.85,"beacon":true,"beacon_port":1234,"shell_number":3}`, tok)
 	if code != http.StatusOK {
 		t.Fatalf("settings: %d %s", code, body)
 	}
-	if cfg.HighWaterMark != 0.85 || !cfg.Beacon || cfg.BeaconPort != 1234 {
+	if cfg.HighWaterMark != 0.85 || !cfg.Beacon || cfg.BeaconPort != 1234 || cfg.ShellNumber != 3 {
 		t.Fatalf("config not updated: %+v", cfg)
 	}
 	// change pool

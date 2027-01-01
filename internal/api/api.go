@@ -124,15 +124,16 @@ func New(st *store.Store, cfg *config.Config, configPath, helperPath string) *Se
 }
 
 type statusPayload struct {
-	Version    string     `json:"version"`
-	Shell      string     `json:"shell"`
-	Hostname   string     `json:"hostname"`
-	UptimeSecs int64      `json:"uptime_secs"`
-	Setup      bool       `json:"setup"`
-	PoolSet    bool       `json:"pool_set"`
-	TLS        bool       `json:"tls"`
-	StaleDays  int        `json:"stale_days"`
-	Store      storeStats `json:"store"`
+	Version     string     `json:"version"`
+	Shell       string     `json:"shell"`
+	ShellNumber int        `json:"shell_number"`
+	Hostname    string     `json:"hostname"`
+	UptimeSecs  int64      `json:"uptime_secs"`
+	Setup       bool       `json:"setup"`
+	PoolSet     bool       `json:"pool_set"`
+	TLS         bool       `json:"tls"`
+	StaleDays   int        `json:"stale_days"`
+	Store       storeStats `json:"store"`
 }
 
 type storeStats struct {
@@ -440,21 +441,23 @@ func (s *Server) routes() {
 		switch r.Method {
 		case http.MethodGet:
 			writeJSON(w, http.StatusOK, map[string]any{
-				"complete":   s.cfg.SetupComplete(),
-				"admin_set":  s.cfg.AdminHash != "",
-				"pool_set":   s.cfg.PoolSet(),
-				"shell_name": s.cfg.ShellName,
-				"admin_user": s.cfg.AdminUser,
-				"pool":       s.cfg.Pool,
-				"version":    s.cfg.Version(),
-				"tls":        s.cfg.TLS != nil && *s.cfg.TLS,
+				"complete":     s.cfg.SetupComplete(),
+				"admin_set":    s.cfg.AdminHash != "",
+				"pool_set":     s.cfg.PoolSet(),
+				"shell_name":   s.cfg.ShellName,
+				"shell_number": s.cfg.ShellNumber,
+				"admin_user":   s.cfg.AdminUser,
+				"pool":         s.cfg.Pool,
+				"version":      s.cfg.Version(),
+				"tls":          s.cfg.TLS != nil && *s.cfg.TLS,
 			})
 		case http.MethodPost:
 			var req struct {
-				ShellName string `json:"shell_name"`
-				AdminUser string `json:"admin_user"`
-				Password  string `json:"password"`
-				Pool      string `json:"pool"`
+				ShellName   string `json:"shell_name"`
+				ShellNumber int    `json:"shell_number"`
+				AdminUser   string `json:"admin_user"`
+				Password    string `json:"password"`
+				Pool        string `json:"pool"`
 			}
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad json"})
@@ -483,6 +486,10 @@ func (s *Server) routes() {
 				return
 			}
 			s.cfg.ShellName = req.ShellName
+			if req.ShellNumber < 1 || req.ShellNumber > 9999 {
+				req.ShellNumber = 1
+			}
+			s.cfg.ShellNumber = req.ShellNumber
 			s.cfg.AdminUser = req.AdminUser
 			s.cfg.AdminHash = hash
 			s.cfg.SetPoolDrives([]config.PoolDrive{{Path: req.Pool}})
@@ -658,6 +665,7 @@ func (s *Server) routes() {
 			fsInfo, journalMode := s.store.FS()
 			_, herr := os.Stat(s.helperPath)
 			writeJSON(w, http.StatusOK, map[string]any{
+				"shell_number":    s.cfg.ShellNumber,
 				"pool":            s.cfg.Pool,
 				"pool_set":        s.cfg.PoolSet(),
 				"pool_fs":         fsInfo.FSType,
@@ -678,6 +686,7 @@ func (s *Server) routes() {
 			}
 			var req struct {
 				Pool          *string  `json:"pool"`
+				ShellNumber   *int     `json:"shell_number"`
 				HighWaterMark *float64 `json:"high_water_mark"`
 				Beacon        *bool    `json:"beacon"`
 				BeaconPort    *int     `json:"beacon_port"`
@@ -740,6 +749,9 @@ func (s *Server) routes() {
 					cd[i] = config.PoolDrive{Path: d.Path, LimitGB: d.LimitGB}
 				}
 				s.cfg.SetPoolDrives(cd)
+			}
+			if req.ShellNumber != nil && *req.ShellNumber >= 1 && *req.ShellNumber <= 9999 {
+				s.cfg.ShellNumber = *req.ShellNumber
 			}
 			if req.HighWaterMark != nil && *req.HighWaterMark > 0.1 && *req.HighWaterMark <= 0.99 {
 				s.cfg.HighWaterMark = *req.HighWaterMark
@@ -1034,14 +1046,15 @@ func (s *Server) routes() {
 		machines, _ := s.store.MachineCount()
 		files, _ := s.store.FileCount()
 		writeJSON(w, http.StatusOK, statusPayload{
-			Version:    s.cfg.Version(),
-			Shell:      s.cfg.ShellName,
-			Hostname:   s.cfg.Hostname,
-			UptimeSecs: int64(time.Since(s.start).Seconds()),
-			Setup:      s.cfg.SetupComplete(),
-			PoolSet:    s.cfg.PoolSet(),
-			TLS:        s.cfg.TLS != nil && *s.cfg.TLS,
-			StaleDays:  store.StaleDays,
+			Version:     s.cfg.Version(),
+			Shell:       s.cfg.ShellName,
+			ShellNumber: s.cfg.ShellNumber,
+			Hostname:    s.cfg.Hostname,
+			UptimeSecs:  int64(time.Since(s.start).Seconds()),
+			Setup:       s.cfg.SetupComplete(),
+			PoolSet:     s.cfg.PoolSet(),
+			TLS:         s.cfg.TLS != nil && *s.cfg.TLS,
+			StaleDays:   store.StaleDays,
 			Store: storeStats{Objects: objects, Bytes: bytes,
 				Machines: machines, Files: files},
 		})

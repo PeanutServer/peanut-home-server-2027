@@ -1,5 +1,33 @@
 # Peanut Home Server 2027 - STATUS
 
+## 2027-01-01 03:55 UTC - v0.5.6: numbered storage drives + numbered Shells
+
+User ask: number the storage pool drives on the admin panel ("Storage
+Drive 1 - ..."), and number Shells ("Shell number 1") so a business
+running more than one can tell them apart. Plus: document adding a
+Linux computer as a Nut on the LAN.
+
+Changes:
+- config: new `shell_number` key - this Shell's LAN number, default 1
+  (normalized in normalize(); the API accepts 1..9999); version
+  0.5.5 -> 0.5.6 (config.go + the config_test.go pin, same commit).
+- API: /api/status and /api/setup report shell_number; /api/settings
+  GET returns it and POST accepts it (validated 1..9999).
+- Web UI: the hero header now reads "Shell N - <name>" (the tab title
+  follows; the "Back up and Restore Server" tagline + version move to
+  the sub-line). Settings drive rows are labelled "Storage Drive N -
+  <path>" (online AND empty rows) and the capacity tooltip's per-drive
+  lines are numbered "Storage Drive N: ...". The wizard's step 1 gains
+  a "Shell number" field (prefilled on re-run); the Settings card gains
+  a "Shell number" row - ONE value cell (the .kv parity rule).
+- beacon: Ad gains `num` (json omitempty - old clients ignore it);
+  Start/BackupFrame carry the Shell's number, and the client's
+  `peanut enroll` LAN scan prints 'Shell N "name"' when the Shell is
+  numbered, so an admin with several Shells picks the right one.
+- Tests: config default + TOML override (shell_number = 7), beacon Num
+  round-trip (Start + BackupFrame), settings round-trip (shell_number
+  3). 99 RUN lines, all packages ok. Fingerprint scan clean.
+
 ## 2027-01-01 03:15 UTC - v0.5.5: Settings area layout fix (disjointed kv grid)
 
 User report: the latest update made the Settings area on the webpage
