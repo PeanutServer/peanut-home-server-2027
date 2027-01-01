@@ -119,6 +119,7 @@ type nutPortalData struct {
 	ShellTitle string // "Shell 1 - TestShell" or "Peanut Shell"
 	DebCmd     string // wget + dpkg one-liner block
 	RpmCmd     string // wget + rpm one-liner block
+	ArmCmd     string // wget line for the ARM .deb
 }
 
 var nutPortalTmpl = template.Must(template.New("nut").Parse(nutPortalHTML))
@@ -201,6 +202,16 @@ const nutPortalHTML = `<!doctype html>
     <div class="osh"><span class="badge">Linux</span>
       <span class="osub">Debian and Red Hat families</span></div>
 
+    <div class="famh" style="margin-bottom:6px">Next steps (same on every Linux distro):</div>
+    <ol>
+      <li>Download your distro&rsquo;s package with the buttons below
+          (or copy-paste the command under each family).</li>
+      <li>Install it: <code>sudo dpkg -i peanut.deb</code> on the Debian
+          family, <code>sudo rpm -i peanut.rpm</code> on the Red Hat family.</li>
+      <li>Type <code>peanut</code> and follow the prompts &mdash; the client
+          finds this Shell automatically and registers this computer.</li>
+    </ol>
+
     <div class="fam" style="border-top:none;padding-top:0;margin-top:0">
       <div class="famh">Debian family &mdash; Debian, Ubuntu, Zorin, Linux Mint, Pop!_OS</div>
       <div class="btns">
@@ -228,10 +239,12 @@ const nutPortalHTML = `<!doctype html>
       <div class="btns">
         <a href="/nut/arm64">peanut for ARM (.deb)</a>
       </div>
+      <pre>wget {{.ArmCmd}}</pre>
     </div>
 
-    <p class="note">After installing, type <code>peanut</code> and follow the
-    prompts &mdash; the client finds this Shell automatically.</p>
+    <p class="note">Not sure which family your machine is? On Linux,
+    <code>cat /etc/os-release</code> says it; Debian/Ubuntu/Mint/Zorin/
+    Pop!_OS take the .deb, Fedora/RHEL/Rocky take the .rpm.</p>
   </div>
 
   <footer>{{.ShellTitle}} &middot; PeanutServer 2027 v{{.Version}}</footer>
@@ -258,6 +271,7 @@ func (s *Server) renderNutPortal(w http.ResponseWriter, r *http.Request) {
 	}
 	debCmd := fmt.Sprintf("wget %s%s/nut/debian -O peanut.deb\nsudo dpkg -i peanut.deb\npeanut", noCheck, base)
 	rpmCmd := fmt.Sprintf("wget %s%s/nut/redhat -O peanut.rpm\nsudo rpm -i peanut.rpm\npeanut", noCheck, base)
+	armCmd := fmt.Sprintf("%s%s/nut/arm64 -O peanut.deb", noCheck, base)
 	title := "Peanut Shell"
 	if s.cfg.ShellNumber > 0 {
 		title = fmt.Sprintf("Shell %d - %s", s.cfg.ShellNumber, s.cfg.ShellName)
@@ -271,5 +285,6 @@ func (s *Server) renderNutPortal(w http.ResponseWriter, r *http.Request) {
 		ShellTitle: title,
 		DebCmd:     debCmd,
 		RpmCmd:     rpmCmd,
+		ArmCmd:     armCmd,
 	})
 }

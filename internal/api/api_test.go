@@ -607,6 +607,12 @@ func TestNutPortal(t *testing.T) {
 		"wget ",
 		"dpkg -i",
 		"rpm -i",
+		// The explicit post-download steps (the "next step" a user
+		// asks about after wget'ing peanut.deb).
+		"Next steps",
+		"sudo dpkg -i peanut.deb",
+		"sudo rpm -i peanut.rpm",
+		"Type <code>peanut</code>",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("portal page missing %q", want)
