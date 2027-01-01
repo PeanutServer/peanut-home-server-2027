@@ -2,6 +2,34 @@
 
 Source of truth for the project. Read FIRST after any crash/compaction.
 
+## STATUS: ACTIVE (2027-01-01) - v0.5.3 - two-bar capacity view - 96 tests
+
+The capacity block is now TWO distinctly-coloured bars (user ask:
+label the backup share "Backup Capacity Used" and colour each bar
+differently, because a drive usually holds other data too):
+
+- "Capacity" row = the drive gauge: "Drive used: 29% (1054.7 GB of
+  3664.0 GB)" - green/amber/red vs the high-water mark, tick kept.
+- "Backup capacity" row = "Backup Capacity Used": blue (#5b8db8) bar,
+  peanut's bytes vs the allowed backup space (pool_capacity_bytes:
+  per-drive limits, or the whole drive for MAX). Tooltip spells out
+  what is beyond peanut's share.
+- TestMascotAndWebUI pins both bars (o-capbkbar + fill backup).
+
+Verified on a repro shell (:18092, 10 GB tmpfs with 3 GB of NON-peanut
+"other data"): drive bar read "Drive used: 30% (3.0 GB of 10.0 GB)",
+backup bar read "Used: 0.0 GB of 10.0 GB (0%)" - the two bars tell the
+shares apart exactly as intended; colours confirmed via styleSheets
+(getComputedStyle returns transparent for var() fills in Lightpanda -
+read document.styleSheets rules instead).
+
+- Deployed 2027-01-01: backup /var/backups/peanut-pre-twobars-
+  20270101-001541, .new+mv swap, /command/s6-svc -r. Live: page
+  serves both bars; /api/health drive fs_total/fs_free intact.
+- Repro pitfall hit again: killing the background session's bash
+  wrapper does NOT kill the peanutd child - find the real pid with
+  ps aux | grep [p]eanutd before concluding a restart took effect.
+
 ## STATUS: ACTIVE (2027-01-01) - v0.5.3 - meaningful capacity bar - 96 tests
 
 The overview capacity bar now shows the drives' REAL state: total

@@ -242,6 +242,11 @@ func TestMascotAndWebUI(t *testing.T) {
 	if !strings.Contains(body, "Add to your storage pool") || !strings.Contains(body, "browseDriveDirs") {
 		t.Fatalf("web ui: add-to-pool button or drive browser missing")
 	}
+	// The overview shows two distinct bars: the drive's real capacity
+	// gauge and a separately-coloured "Backup Capacity Used" bar.
+	if !strings.Contains(body, "o-capbkbar") || !strings.Contains(body, `class="fill backup"`) {
+		t.Fatalf("web ui: backup capacity bar missing")
+	}
 }
 
 var _ = bytes.NewReader

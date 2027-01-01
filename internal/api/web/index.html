@@ -58,6 +58,7 @@
   .capbar .fill{display:block;height:100%;background:var(--pea);transition:width .4s ease}
   .capbar .fill.warn{background:#d99e2b}
   .capbar .fill.crit{background:var(--bad)}
+  .capbar .fill.backup{background:#5b8db8}
   .capbar .hwm{position:absolute;top:0;bottom:0;width:2px;background:var(--ink);opacity:.45}
   .warn{color:var(--bad);font-size:14px}
   .browse{display:flex;gap:8px;align-items:center;margin-top:8px}
@@ -234,6 +235,8 @@
         <span class="k">Pool filesystem</span><span id="o-fs">–</span>
         <span class="k">Capacity</span><span><span id="o-cap">–</span>
           <span class="capbar hidden" id="o-capbar" title=""><span class="fill" id="o-capfill"></span><span class="hwm hidden" id="o-caphwm"></span></span></span>
+        <span class="k">Backup capacity</span><span><span id="o-capbk">–</span>
+          <span class="capbar hidden" id="o-capbkbar" title=""><span class="fill backup" id="o-capbkfill"></span></span></span>
         <span class="k">Backed up</span><span id="o-data">–</span>
         <span class="k">Machines</span><span id="o-machines">–</span>
       </div>
@@ -752,7 +755,7 @@ async function loadOverview(){
     const used=tot-fr;
     const ratio=Math.min(1,Math.max(0,used/tot));
     const pct=Math.round(ratio*100);
-    $("o-cap").textContent=GB(tot)+" total capacity \u00b7 "+pct+"% used ("+GB(used)+")";
+    $("o-cap").textContent="Drive used: "+pct+"% ("+GB(used)+" of "+GB(tot)+")";
     const hwm=Number(h.high_water_mark)||0.9;
     const fill=$("o-capfill");
     fill.style.width=(ratio*100).toFixed(1)+"%";
@@ -785,6 +788,21 @@ async function loadOverview(){
   }else{
     $("o-cap").textContent="–";
     $("o-capbar").classList.add("hidden");
+  }
+  {
+    const bk=$("o-capbk"), bf=$("o-capbkfill"), bb=$("o-capbkbar");
+    const pb=Number(h.pool_used_bytes)||0, pc=Number(h.pool_capacity_bytes)||0;
+    if(pc>0){
+      const bpct=Math.round(pb/pc*100);
+      bk.textContent="Used: "+GB(pb)+" of "+GB(pc)+" ("+bpct+"%)";
+      bf.style.width=Math.min(100,bpct)+"%";
+      bb.classList.remove("hidden");
+      let dt=0,du=0;(h.drives||[]).forEach(d=>{const t=Number(d.fs_total)||0,f=Number(d.fs_free)||0;if(t>0){dt+=t;du+=t-f}});
+      bb.title="Backup Capacity Used: peanut holds "+GB(pb)+" of the "+GB(pc)+" allowed for backups"+(dt>0?" \u2014 the drive holds "+GB(Math.max(0,du-pb))+" beyond peanut\u2019s share":"");
+    }else{
+      bk.textContent="–";
+      bb.classList.add("hidden");
+    }
   }
   $("o-data").textContent=GB(s.store.bytes)+" in "+s.store.objects+" objects, "+s.store.files+" files";
   $("o-machines").textContent=s.store.machines+" registered";
