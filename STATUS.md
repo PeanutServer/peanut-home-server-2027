@@ -2,6 +2,38 @@
 
 Source of truth for the project. Read FIRST after any crash/compaction.
 
+## STATUS: ACTIVE (2027-01-01) - v0.5.3 - meaningful capacity bar - 96 tests
+
+The overview capacity bar now shows the drives' REAL state: total
+capacity, then percentage used - "3664.0 GB total capacity · 29% used
+(1054.4 GB)" - df-style, meaningful with or without per-drive limits.
+It no longer reads "0.0 GB used of 0.0 GB pool space" on an empty
+store (user complaint: the bar was meaningless). Fill = used share;
+white tick = high water mark; the bar tooltip carries the per-drive
+breakdown (used/total/% + what peanut holds). The settings drive row
+now shows "(N% used)" too.
+
+- The high-water alert is now DRIVE-based: it fires when a DRIVE passes
+  the mark even though peanut holds nothing (the old peanut-based
+  alert could never fire on an empty store - the same blind spot as
+  the old bar). Per-drive budget warnings are kept: a limited drive at
+  or above its HWM share of its limit warns "N% of its M GB limit used";
+  the at-limit and physically-free warnings are unchanged.
+- TestHealthDriveUsageBar (new; suite 95 -> 96): fills 30% of a
+  /dev/shm tmpfs drive, drops HWM to 11%, asserts health reports
+  per-drive fs_total/fs_free alongside pool_used_bytes:0 and that the
+  alert fires - proving the alert measures the drive, not peanut.
+- Verified on a repro shell (:18091): setup -> the bar shows total
+  capacity + % used; adding a second drive aggregates both (7328.0 GB
+  when both live on one filesystem - df-style, as designed); the
+  drive row shows % used; the add-to-storage-pool flow unchanged.
+- Deployed 2027-01-01: dist rebuilt both arches, old binaries backed
+  up (/var/backups/peanut-pre-capacity-20270101-000241), swapped via
+  .new+mv, /command/s6-svc -r /run/service/peanut. Live-verified:
+  /api/health reports fs_total/fs_free for /var/lib/peanut and the
+  served page carries the new code; expected live bar "3664.0 GB
+  total capacity · 29% used (1054.4 GB)".
+
 ## STATUS: ACTIVE (2026-12-31) - v0.5.3 + add-drive browse flow - 95 tests
 
 Settings drive-management UX (user request): the "Add drive" button now

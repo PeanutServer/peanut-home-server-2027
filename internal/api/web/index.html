@@ -566,7 +566,8 @@ function renderDrives(){
     const lim=d.limit_gb>0?String(d.limit_gb):"";
     let info;
     if(d.path){
-      info="<b>"+esc(d.path)+"</b>"+(d.online?" &middot; "+GB(d.fs_free||0)+" free of "+GB(d.fs_total||0)+" &middot; peanut holds "+GB(d.used_bytes||0)
+      const t=Number(d.fs_total)||0,f=Number(d.fs_free)||0;
+      info="<b>"+esc(d.path)+"</b>"+(d.online?" &middot; "+GB(f)+" free of "+GB(t)+(t>0?" ("+Math.round((t-f)/t*100)+"% used)":"")+" &middot; peanut holds "+GB(d.used_bytes||0)
         :" &middot; <span style='color:var(--bad)'>offline</span>");
     }else{
       info="<input type='text' value='' placeholder='/mnt/newdrive' style='max-width:320px;margin:0' oninput='sDrives["+i+"].path=this.value.trim()'>";
@@ -737,17 +738,21 @@ async function loadOverview(){
   const ndrv=(h.drives||[]).length;
   $("o-pool").textContent=s.pool_set?(esc(h.mountpoint||"")+(ndrv>1?"  +"+(ndrv-1)+" more":"")):"(not set)";
   $("o-fs").textContent=h.store_fs||"–";
-  // Capacity bar: pool-level when the pool reports capacity (per-drive
-  // limits and MAX alike): fill = peanut's bytes vs the pool's allowed
-  // space; the tick marks the high water mark. Green below, amber within
-  // 10 points of the mark, red at/above. Falls back to the filesystem's
-  // free/total when no pool capacity is known (pre-setup).
-  const cap=Number(h.pool_capacity_bytes)||0;
-  if(cap>0){
-    const used=Number(h.pool_used_bytes)||0;
-    const ratio=Math.min(1,Math.max(0,used/cap));
+  // Capacity bar: the pool drives' REAL state - total capacity and
+  // percentage used (df-style), meaningful with or without per-drive
+  // limits; peanut's own bytes ride in the tooltip and the Data card.
+  // Fill = used share; the tick marks the high water mark the Shell
+  // warns past. Green below, amber within 10 points of the mark, red
+  // at/above. Falls back to the store filesystem when no pool drive
+  // reports capacity (pre-setup).
+  const drives=h.drives||[];
+  let tot=0,fr=0;
+  drives.forEach(d=>{const t=Number(d.fs_total)||0;if(t>0){tot+=t;fr+=Number(d.fs_free)||0;}});
+  if(tot>0){
+    const used=tot-fr;
+    const ratio=Math.min(1,Math.max(0,used/tot));
     const pct=Math.round(ratio*100);
-    $("o-cap").textContent=GB(used)+" used of "+GB(cap)+" pool space ("+pct+"%)";
+    $("o-cap").textContent=GB(tot)+" total capacity \u00b7 "+pct+"% used ("+GB(used)+")";
     const hwm=Number(h.high_water_mark)||0.9;
     const fill=$("o-capfill");
     fill.style.width=(ratio*100).toFixed(1)+"%";
@@ -755,11 +760,12 @@ async function loadOverview(){
     const tick=$("o-caphwm");
     tick.classList.remove("hidden");
     tick.style.left="calc("+(hwm*100).toFixed(1)+"% - 1px)";
-    tick.title="high water mark: "+Math.round(hwm*100)+"%";
+    tick.title="high water mark: the Shell warns past "+Math.round(hwm*100)+"%";
     const bar=$("o-capbar");
     bar.classList.remove("hidden");
-    const per=(h.drives||[]).map(d=>d.path+": "+GB(d.used_bytes||0)+" used"+(d.limit_gb>0?" of "+d.limit_gb+" GB limit":" (MAX)")+(d.online?"":" - offline")).join("\n");
-    bar.title=GB(used)+" of "+GB(cap)+" pool space used ("+pct+"%) - the Shell warns at "+Math.round(hwm*100)+"%"+(per?"\n"+per:"");
+    const per=drives.map(d=>{const t=Number(d.fs_total)||0,f=Number(d.fs_free)||0;
+      return d.path+": "+(t>0?GB(t-f)+" used of "+GB(t)+" ("+Math.round((t-f)/t*100)+"%)":"offline")+" \u00b7 peanut holds "+GB(d.used_bytes||0)+(d.limit_gb>0?" of "+d.limit_gb+" GB limit":" (MAX)");}).join("\n");
+    bar.title=GB(used)+" of "+GB(tot)+" used ("+pct+"%) - the Shell warns past "+Math.round(hwm*100)+"%"+(per?"\n"+per:"");
   }else if(h.disk_total>0){
     const used=h.disk_total-h.disk_free;
     const pct=Math.round(used/h.disk_total*100);

@@ -1067,10 +1067,13 @@ func (s *Server) routes() {
 		}
 		// Pool capacity: per drive, its limit (when set) capped by the
 		// physical filesystem size; MAX drives contribute their whole
-		// filesystem. The overview bar, the high-water alert and the
-		// full-pool alert all read these numbers.
+		// filesystem - that is peanut's budget. dfTotal/dfFree aggregate
+		// the drives' REAL filesystem usage: the overview bar shows that
+		// (total capacity + percentage used, meaningful with or without
+		// limits) and the high-water alert measures the same thing.
 		dstats := s.store.DriveStats()
 		var poolUsed, poolCap int64
+		var dfTotal, dfFree int64
 		atLimit := 0
 		for _, d := range dstats {
 			poolUsed += d.UsedBytes
@@ -1079,6 +1082,10 @@ func (s *Server) routes() {
 				cap = d.LimitGB << 30
 			}
 			poolCap += cap
+			if d.FSTotal > 0 {
+				dfTotal += d.FSTotal
+				dfFree += d.FSFree
+			}
 			if cap <= 0 {
 				continue // offline drive: can't judge it
 			}
@@ -1087,15 +1094,19 @@ func (s *Server) routes() {
 				if d.LimitGB > 0 {
 					warnings = append(warnings, fmt.Sprintf("%s: at its %d GB limit", d.Path, d.LimitGB))
 				}
+			} else if d.LimitGB > 0 && float64(d.UsedBytes) >= s.cfg.HighWaterMark*float64(cap) {
+				// peanut nearing its budget on this drive: keep a warning
+				// even though the high-water alert below is drive-based.
+				warnings = append(warnings, fmt.Sprintf("%s: %.0f%% of its %d GB limit used", d.Path, float64(d.UsedBytes)/float64(cap)*100, d.LimitGB))
 			} else if d.FSTotal > 0 && d.FSFree*20 < d.FSTotal {
 				warnings = append(warnings, fmt.Sprintf("%s: only %s physically free", d.Path, humanBytes(d.FSFree)))
 			}
 		}
-		if poolCap > 0 {
-			ratio := float64(poolUsed) / float64(poolCap)
+		if dfTotal > 0 {
+			ratio := float64(dfTotal-dfFree) / float64(dfTotal)
 			if ratio > s.cfg.HighWaterMark {
 				ok = false
-				alerts = append(alerts, fmt.Sprintf("capacity high water: %.0f%% of pool space used", ratio*100))
+				alerts = append(alerts, fmt.Sprintf("capacity high water: %.0f%% of drive space used", ratio*100))
 			}
 		}
 		if len(dstats) > 0 && atLimit == len(dstats) {

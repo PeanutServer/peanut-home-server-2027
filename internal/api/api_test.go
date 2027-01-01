@@ -506,3 +506,63 @@ func TestSessionsSurviveRestart(t *testing.T) {
 		t.Fatalf("bogus token after restart: %d", code)
 	}
 }
+
+// TestHealthDriveUsageBar pins the overview bar's contract: health
+// reports each pool drive's REAL filesystem capacity (fs_total/fs_free)
+// alongside peanut's own bytes (used_bytes), and the high-water alert
+// is drive-based - it fires when the DRIVE passes the mark even though
+// peanut holds nothing (the old peanut-based alert read 0% forever on
+// an empty store, which is exactly what users saw).
+func TestHealthDriveUsageBar(t *testing.T) {
+	pool := t.TempDir()
+	s, _, _ := newTestServer(t, pool)
+	body := `{"shell_name":"Home Shell","admin_user":"admin","password":"S3cret-passX1","pool":"` + pool + `"}`
+	if code, got := postJSON(t, s, "/api/setup", body, ""); code != http.StatusOK {
+		t.Fatalf("setup: %d %s", code, got)
+	}
+	tok := loginToken(t, s, "admin", "S3cret-passX1")
+
+	// A tmpfs drive with a known size: fill ~30% of it with real
+	// (non-sparse) data so its df usage is unambiguous.
+	const shm = "/dev/shm/peanut-hwb-test"
+	if err := os.MkdirAll(shm, 0o755); err != nil {
+		t.Skip("no /dev/shm: " + err.Error())
+	}
+	defer os.RemoveAll(shm)
+	st, err := statfs(shm)
+	if err != nil {
+		t.Skip("statfs /dev/shm: " + err.Error())
+	}
+	total := int64(st.Blocks) * int64(st.Bsize)
+	if total <= 0 || total > 2<<30 {
+		t.Skipf("/dev/shm total %d not suitable for this test", total)
+	}
+	blob := make([]byte, total*3/10) // 30% of the tmpfs, real blocks
+	if err := os.WriteFile(shm+"/fill", blob, 0o644); err != nil {
+		t.Fatalf("fill: %v", err)
+	}
+
+	// The tmpfs becomes the pool's only drive; the high-water mark
+	// drops to 11% so the 30%-full drive is clearly past it.
+	code, got := postJSON(t, s, "/api/settings",
+		`{"drives":[{"path":"`+shm+`","limit_gb":0}],"high_water_mark":0.11}`, tok)
+	if code != http.StatusOK {
+		t.Fatalf("settings: %d %s", code, got)
+	}
+	code, got = do(t, s, "GET", "/api/health", "", tok)
+	if code != http.StatusOK {
+		t.Fatalf("health: %d %s", code, got)
+	}
+	// Per-drive real capacity + peanut's own bytes are both reported.
+	if !strings.Contains(got, `"fs_total":`) || !strings.Contains(got, `"fs_free":`) {
+		t.Fatalf("health missing per-drive fs fields: %s", got)
+	}
+	if !strings.Contains(got, `"pool_used_bytes":0`) {
+		t.Fatalf("peanut holds nothing yet, expected pool_used_bytes:0 in %s", got)
+	}
+	// The drive is 30% full (past the 11% mark) while peanut holds 0
+	// bytes: the alert must be drive-based, not peanut-based.
+	if !strings.Contains(got, "capacity high water") || !strings.Contains(got, "drive space used") {
+		t.Fatalf("expected drive-based high water alert: %s", got)
+	}
+}
