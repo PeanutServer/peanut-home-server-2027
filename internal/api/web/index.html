@@ -7,16 +7,16 @@
 <link rel="icon" href="/api/mascot" type="image/png">
 <style>
   :root{
-    --bg:#d7e7f7; --panel:#ffffff; --panel2:#eef3f9; --line:#bcd2e8;
-    --ink:#1f2f3f; --dim:#5a7086; --pea:#8fb23f; --pea2:#a6c95b;
-    --rot:#76828e; --bad:#c44f39; --ok:#47852f;
+    --bg:#0a1a2e; --panel:#122b47; --panel2:#1b3a5e; --line:#2a4d74;
+    --ink:#e3edf8; --dim:#94abc4; --pea:#8fb23f; --pea2:#a6c95b;
+    --rot:#8496a8; --bad:#e0684e; --ok:#6cbf46;
   }
   *{box-sizing:border-box}
   body{margin:0;background:var(--bg);color:var(--ink);
        font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;}
-  header{display:flex;align-items:center;gap:14px;padding:18px 26px;
+  header{display:flex;align-items:center;gap:18px;padding:22px 26px;
          border-bottom:1px solid var(--line);}
-  header img{width:44px;height:44px;border-radius:10px;background:#fff;padding:3px}
+  header img{width:96px;height:96px;border-radius:18px;background:#fff;padding:4px}
   header .t{font-size:20px;font-weight:650}
   header .s{color:var(--dim);font-size:13px}
   main{max-width:960px;margin:0 auto;padding:26px 20px 60px}
@@ -24,7 +24,7 @@
   .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;
         padding:18px 20px;margin:12px 0}
   .center{display:flex;flex-direction:column;align-items:center;text-align:center;gap:8px}
-  .center img.big{width:168px;height:168px;border-radius:36px;background:#fff;padding:12px}
+  .center img.big{width:180px;height:180px;border-radius:40px;background:#fff;padding:12px}
   .step{display:flex;align-items:center;gap:10px;margin:18px 0 6px}
   .step .n{background:var(--pea);color:#20260f;font-weight:700;border-radius:999px;
            width:26px;height:26px;display:inline-flex;align-items:center;justify-content:center;font-size:14px;flex:none}
@@ -47,9 +47,9 @@
   th{color:var(--dim);text-align:left;font-weight:500;padding:6px 10px;border-bottom:1px solid var(--line)}
   td{padding:8px 10px;border-bottom:1px solid var(--line)}
   .pill{display:inline-block;border-radius:999px;padding:2px 10px;font-size:12px;font-weight:600}
-  .pill.ok{background:#e5f1da;color:#3e7427}
-  .pill.rot{background:#e9edf1;color:#5c6b79}
-  .pill.new{background:#d9eaf9;color:#2a6ba6}
+  .pill.ok{background:#1c3d26;color:#93cf70}
+  .pill.rot{background:#24364c;color:#aab9c9}
+  .pill.new{background:#16395e;color:#82b9ea}
   .kv{display:grid;grid-template-columns:170px 1fr;gap:6px 14px;font-size:14px}
   .kv .k{color:var(--dim)}
   /* Overview: used-vs-free capacity bar for the backup drive */
@@ -74,7 +74,7 @@
   .tabs button.on{background:var(--pea);color:#20260f;border-color:var(--pea)}
   .hidden{display:none}
   footer{color:var(--dim);font-size:12px;text-align:center;padding:20px}
-  .rotten{font-size:13px;color:#68747f}
+  .rotten{font-size:13px;color:#8ba0b6}
   /* D8: signed-in identity bar + moderation row actions */
   .whoami{display:flex;align-items:center;gap:8px;background:var(--panel);
           border:1px solid var(--line);border-radius:12px;padding:9px 16px;
@@ -89,7 +89,7 @@
   .addrow label{margin:0 0 4px}
   .addrow button{margin-top:0}
   /* folder-create confirmation (Yes/No) */
-  #ask-confirm{position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;
+  #ask-confirm{position:fixed;inset:0;background:rgba(2,10,20,.65);display:flex;
     align-items:center;justify-content:center;z-index:60;padding:16px}
   #ask-confirm.hidden{display:none}
   .ask-box{background:var(--panel);border:1px solid var(--line);border-radius:12px;

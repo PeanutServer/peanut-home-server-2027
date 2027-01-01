@@ -1,5 +1,30 @@
 # Peanut Home Server 2027 - STATUS
 
+## 2027-01-01 01:30 UTC - darker blue theme + mascot hero at the top
+
+User asked for a darker blue webpage and the mascot "at the top on
+full display".
+
+1. **Dark blue theme** (internal/api/web/index.html :root): page
+   #0a1a2e deep navy, panels #122b47, insets #1b3a5e, borders
+   #2a4d74, ink #e3edf8, dim #94abc4; brand green --pea kept (pops on
+   navy). Error/success brightened for dark bg (--bad #e0684e, --ok
+   #6cbf46). Pills got dark variants (.ok #1c3d26/#93cf70, .rot
+   #24364c, .new #16395e), .rotten label lightened, modal backdrop
+   deepened to rgba(2,10,20,.65). No other hardcoded colors exist in
+   the file (verified by grep) - everything else flows from the vars.
+2. **Mascot hero:** header mascot 44px -> 96px (border-radius 18px,
+   white tile kept - the PNG is an opaque white-background 256x256,
+   so the tile blends into a clean badge on navy). The header sits at
+   the top of EVERY page (login included), so he is now on full
+   display top-center-left of the viewport everywhere. Login/wizard
+   in-card mascots 168px -> 180px.
+
+Verified live: rebuilt via install.sh (silent-upgrade path), served
+page carries the new palette, Lightpanda render check: body rule
+background var(--bg)=#0a1a2e, header img renders 96x96 visible,
+pills dark. Fingerprint scan clean.
+
 ## 2027-01-01 01:05 UTC - install.sh: existing Shell -> Upgrade / Clean / Cancel + upgrade banner
 
 User asked that install.sh on a machine that already runs a Shell stop
