@@ -273,7 +273,7 @@
     <div class="card hidden" id="card-settings">
       <h2 style="margin-top:0">Settings</h2>
       <div class="kv">
-        <span class="k">High water mark</span><input type="number" id="s-hwm" step="0.05" min="0.2" max="0.99" style="max-width:120px">
+        <span class="k">Storage Full Alert set at</span><input type="number" id="s-hwm" step="1" min="50" max="99" style="max-width:120px"><span class="k">%</span>
         <span class="k">LAN beacon</span><span>
           <label style="display:inline;margin:0"><input type="checkbox" id="s-beacon"> broadcast presence (UDP 9466)</label>
         </span>
@@ -647,7 +647,8 @@ async function saveSettings(){
     }
     drives.push({path:d.path,limit_gb:d.limit_gb||0});
   }
-  const body={high_water_mark:parseFloat($("s-hwm").value),beacon:$("s-beacon").checked,
+  const hwm=Math.min(99,Math.max(50,Math.round(parseFloat($("s-hwm").value)||50)));
+  const body={high_water_mark:hwm/100,beacon:$("s-beacon").checked,
     beacon_port:parseInt($("s-bport").value,10),drives:drives};
   const r=await api("/api/settings",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
   const msg=$("s-msg");
@@ -781,7 +782,7 @@ async function loadOverview(){
     const tick=$("o-caphwm");
     tick.classList.remove("hidden");
     tick.style.left="calc("+(hwm*100).toFixed(1)+"% - 1px)";
-    tick.title="high water mark: the Shell warns past "+Math.round(hwm*100)+"%";
+    tick.title="storage full alert: the Shell warns past "+Math.round(hwm*100)+"%";
     const bar=$("o-capbar");
     bar.classList.remove("hidden");
     const per=drives.map(d=>{const t=Number(d.fs_total)||0,f=Number(d.fs_free)||0;
@@ -834,7 +835,7 @@ async function loadSettings(){
   const r=await api("/api/settings");
   if(r.code===401){logout();return}
   const s=r.body;
-  $("s-hwm").value=s.high_water_mark;
+  $("s-hwm").value=Math.min(99,Math.max(50,Math.round(Number(s.high_water_mark)*100)||90));
   $("s-beacon").checked=!!s.beacon;
   $("s-bport").value=s.beacon_port;
   sDrives=(s.drives||[]).map(d=>Object.assign({},d));
