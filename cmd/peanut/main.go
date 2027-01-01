@@ -246,6 +246,12 @@ func enrollAttempt(client *http.Client, serverURL, caFile, name, token, csrB64 s
 	fmt.Println()
 	fmt.Println("To configure backup for this Nut to your secure Shell, log in to")
 	fmt.Println("your admin panel on the Shell at " + serverURL)
+	// Windows parity with the Linux packages: the deb/rpm enable a
+	// listener + daily timer in their postinst; the bare exe has no
+	// installer, so it registers its own scheduled tasks here.
+	for _, note := range registerAutostart() {
+		fmt.Println(note)
+	}
 }
 
 // saveClientCert writes the Shell-signed client cert and its key beside

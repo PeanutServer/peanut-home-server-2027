@@ -1,5 +1,33 @@
 # Peanut Home Server 2027 - STATUS
 
+## 2027-01-01 - v0.5.14: Windows autostart parity (schtasks)
+
+User ask: "and windows?" - the deb/rpm gained listener + daily-timer
+units in their postinst (v0.5.13), but the Windows client is a bare
+exe with no installer: nothing started `peanut watch` at logon and no
+daily backup ran, so Windows nuts had the same dead "Start backup"
+button the Linux packages just fixed.
+
+Changes:
+- cmd/peanut/autostart.go: on Windows, enrollment now registers two
+  scheduled tasks via schtasks (present on every Windows from XP up),
+  best-effort and idempotent (/f):
+  * "Peanut backup listener" - at logon, runs `peanut watch` (the
+    nudge listener), mirroring the deb/rpm peanut.service.
+  * "Peanut daily backup" - daily at 03:00, runs `peanut backup` with
+    no directory, i.e. the Shell's configured scope (whole system by
+    default), mirroring peanut-backup.timer.
+  A machine that refuses task creation still enrolls fine; the
+  completion banner then says to run `peanut watch` by hand.
+  No-op on every other OS (the packages do this via systemd units).
+- Tests: TestAutostartTasks pins both task argument lists (logon +
+  daily 03:00, quoted exe path so spaces survive, /f idempotency,
+  and the daily task must NOT pin a directory - the Shell's scope
+  decides). 110 RUN lines, all packages ok. Fingerprint scan clean
+  ($winreagent in roots_windows.go is a Windows registry key).
+- Version 0.5.13 -> 0.5.14 (config.go + the config_test.go pin).
+
+
 ## 2027-01-01 03:55 UTC - v0.5.6: numbered storage drives + numbered Shells
 
 User ask: number the storage pool drives on the admin panel ("Storage
