@@ -31,11 +31,24 @@ import (
 
 	"github.com/BurntSushi/toml"
 	"github.com/peanut-hs/peanut/internal/beacon"
+	"github.com/peanut-hs/peanut/internal/config"
 	"github.com/peanut-hs/peanut/internal/store"
 )
 
 func main() {
 	if len(os.Args) < 2 {
+		// First run: this machine has never enrolled and there is a
+		// terminal to ask questions on - walk the user straight into
+		// enrollment instead of dumping help text. The /nut/ portal
+		// downloads land here: run the file, answer two questions,
+		// and the machine is backed up.
+		if loadClientConfig().Server == "" && isTTY() {
+			fmt.Println("PeanutServer 2027 - this machine is not backed up yet.")
+			srv, caFile := discoverShell()
+			name := prompt("Name this nut, which will be backed up into the Shell", defaultName())
+			doEnroll(srv, caFile, false, name)
+			return
+		}
 		usage()
 		os.Exit(2)
 	}
@@ -111,7 +124,11 @@ func main() {
 	case "watch":
 		doWatch(*insecure, fs.Arg(0))
 	case "version":
-		fmt.Println("peanut 0.2.0")
+		// Report the product version, the same one the /nut/ portal
+		// names the download after - a nut should never wonder which
+		// Shell build it belongs to.
+		v := &config.Config{}
+		fmt.Println("peanut " + v.Version())
 	case "help", "--help", "-h":
 		usage()
 	default:

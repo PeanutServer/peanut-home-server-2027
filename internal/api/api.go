@@ -1617,6 +1617,10 @@ func (s *Server) routes() {
 		w.Write(mascotPNG)
 	})
 
+	// The /nut/ portal: any machine on the LAN can download this
+	// Shell's client from it (public, no login).
+	s.registerNutRoutes()
+
 	s.mux.HandleFunc("/api/pool/browse", func(w http.ResponseWriter, r *http.Request) {
 		// Folder browser for choosing where the storage pool lives
 		// (or adding folders to it) from the web dashboard: list

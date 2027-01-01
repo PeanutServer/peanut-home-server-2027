@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -569,5 +570,122 @@ func TestHealthDriveUsageBar(t *testing.T) {
 	// bytes: the alert must be drive-based, not peanut-based.
 	if !strings.Contains(got, "capacity high water") || !strings.Contains(got, "drive space used") {
 		t.Fatalf("expected drive-based high water alert: %s", got)
+	}
+}
+
+// TestNutPortal covers the /nut/ download portal: the public page,
+// the /nut redirect, the distro-family aliases (ubuntu/zorin/mint/pop
+// -> the .deb; fedora/rhel/rocky -> the .rpm), and the artifact magic
+// bytes. The download assertions skip gracefully on a tree that has
+// not run build-dist.sh yet - the packages are generated, not
+// committed.
+func TestNutPortal(t *testing.T) {
+	s, cfg, _ := newTestServer(t, "")
+	cfg.ShellNumber = 2
+	cfg.ShellName = "Portal Shell"
+
+	// The portal page is public (no login), names this Shell, and
+	// links every download the portal promises.
+	code, body := do(t, s, "GET", "/nut/", "", "")
+	if code != http.StatusOK {
+		t.Fatalf("GET /nut/ = %d", code)
+	}
+	for _, want := range []string{
+		"PeanutServer 2027",
+		"/api/mascot",
+		"Shell 2 - Portal Shell",
+		"/nut/windows",
+		"/nut/debian",
+		"/nut/ubuntu",
+		"/nut/zorin",
+		"/nut/mint",
+		"/nut/pop",
+		"/nut/redhat",
+		"/nut/rhel",
+		"/nut/rocky",
+		"/nut/arm64",
+		"wget ",
+		"dpkg -i",
+		"rpm -i",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("portal page missing %q", want)
+		}
+	}
+
+	// /nut redirects to the portal.
+	req := httptest.NewRequest("GET", "/nut", nil)
+	w := httptest.NewRecorder()
+	s.mux.ServeHTTP(w, req)
+	if w.Code != http.StatusMovedPermanently {
+		t.Errorf("GET /nut = %d, want 301", w.Code)
+	}
+	if loc := w.Result().Header.Get("Location"); loc != "/nut/" {
+		t.Errorf("GET /nut Location = %q, want /nut/", loc)
+	}
+
+	// Unknown path -> 404.
+	if code, _ := do(t, s, "GET", "/nut/nope", "", ""); code != http.StatusNotFound {
+		t.Errorf("GET /nut/nope = %d, want 404", code)
+	}
+
+	// Method gate: POST is not a download.
+	if code, _ := postJSON(t, s, "/nut/debian", "", ""); code != http.StatusMethodNotAllowed {
+		t.Errorf("POST /nut/debian = %d, want 405", code)
+	}
+
+	// The generated packages may not exist yet on a fresh tree.
+	if _, err := fs.Stat(nutDist, "nutdist/peanut.exe"); err != nil {
+		t.Log("client packages not built (run ./build-dist.sh); skipping download assertions")
+		return
+	}
+
+	// Every family alias serves the right package, verified by magic
+	// bytes: MZ for the exe, "!<arch>\n" for the .debs, and the rpm
+	// magic for the .rpm.
+	for _, d := range []struct{ url, magic string }{
+		{"/nut/windows", "MZ"},
+		{"/nut/win", "MZ"},
+		{"/nut/exe", "MZ"},
+		{"/nut/debian", "!<arch>\n"},
+		{"/nut/ubuntu", "!<arch>\n"},
+		{"/nut/zorin", "!<arch>\n"},
+		{"/nut/mint", "!<arch>\n"},
+		{"/nut/pop", "!<arch>\n"},
+		{"/nut/popos", "!<arch>\n"},
+		{"/nut/deb", "!<arch>\n"},
+		{"/nut/redhat", "\xed\xab\xee\xdb"},
+		{"/nut/fedora", "\xed\xab\xee\xdb"},
+		{"/nut/rhel", "\xed\xab\xee\xdb"},
+		{"/nut/rocky", "\xed\xab\xee\xdb"},
+		{"/nut/rpm", "\xed\xab\xee\xdb"},
+		{"/nut/arm64", "!<arch>\n"},
+		{"/nut/aarch64", "!<arch>\n"},
+	} {
+		code, body := do(t, s, "GET", d.url, "", "")
+		if code != http.StatusOK {
+			t.Errorf("GET %s = %d", d.url, code)
+			continue
+		}
+		if !strings.HasPrefix(body, d.magic) {
+			t.Errorf("GET %s: body does not start with %q", d.url, d.magic)
+		}
+	}
+
+	// The download filename carries this Shell's version.
+	req = httptest.NewRequest("GET", "/nut/debian", nil)
+	w = httptest.NewRecorder()
+	s.mux.ServeHTTP(w, req)
+	cd := w.Result().Header.Get("Content-Disposition")
+	if !strings.Contains(cd, "peanut-") || !strings.Contains(cd, cfg.Version()+"-amd64.deb") {
+		t.Errorf("Content-Disposition = %q, want a versioned .deb name", cd)
+	}
+
+	// HEAD works (no body).
+	req = httptest.NewRequest("HEAD", "/nut/windows", nil)
+	w = httptest.NewRecorder()
+	s.mux.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Errorf("HEAD /nut/windows = %d", w.Code)
 	}
 }

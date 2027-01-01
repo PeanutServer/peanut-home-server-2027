@@ -14,7 +14,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/peanut-hs/peanut/internal/crypto"
@@ -427,11 +426,9 @@ func (s *Store) driveHasRoom(d Drive, size int64) (bool, error) {
 			return false, nil
 		}
 	}
-	var st syscall.Statfs_t
-	if err := syscall.Statfs(d.Path, &st); err == nil {
-		if int64(st.Bavail)*int64(st.Bsize) <= size {
-			return false, nil
-		}
+	free, _, ok := fsFreeTotal(d.Path)
+	if ok && free <= size {
+		return false, nil
 	}
 	return true, nil
 }
@@ -462,10 +459,10 @@ func (s *Store) DriveStats() []DriveStat {
 	for _, d := range s.drives {
 		st := DriveStat{Path: d.Path, LimitGB: d.LimitGB}
 		st.UsedBytes, _ = s.driveUsed(d.Path)
-		var sys syscall.Statfs_t
-		if err := syscall.Statfs(d.Path, &sys); err == nil {
-			st.FSFree = int64(sys.Bavail) * int64(sys.Bsize)
-			st.FSTotal = int64(sys.Blocks) * int64(sys.Bsize)
+		free, total, ok := fsFreeTotal(d.Path)
+		if ok {
+			st.FSFree = free
+			st.FSTotal = total
 			st.Online = true
 		}
 		out = append(out, st)

@@ -1215,3 +1215,35 @@ Pitfalls hit this session (for the next redeploy):
 Also closed: the "deploy.sh still does setsid/nohup" follow-up -
 install.sh now detects s6-overlay and delegates to s6-rc (bash -n OK;
 untested on a fresh install). D8 was the last open milestone item.
+
+## 2027-01-01 (v0.5.7) - the /nut/ portal: every Shell serves its own clients
+
+The ask: one page, any machine, any OS - download and run.
+
+- `http://<shell>/nut/` is a public portal (no login): mascot,
+  "PeanutServer 2027", and two cards - Windows (one 32-bit peanut.exe,
+  XP through 11) and Linux (one .deb for Debian/Ubuntu/Zorin/Mint/
+  Pop!_OS, one .rpm for Fedora/RHEL/Rocky, plus an ARM .deb). Every
+  distro name is an alias URL: /nut/ubuntu, /nut/zorin, /nut/mint,
+  /nut/pop all serve the .deb; /nut/fedora, /nut/rhel, /nut/rocky all
+  serve the .rpm. Copy-pasteable wget+install one-liners are printed
+  per family, built from the URL the visitor used (self-signed TLS
+  Shells add --no-check-certificate; enroll pins the real CA).
+- The packages ride INSIDE the daemon: build-dist.sh now generates
+  peanut.exe (GOOS=windows GOARCH=386), the .debs (dpkg-deb) and the
+  .rpm (rpmbuild) into internal/api/nutdist/, which go:embed carries
+  into peanutd. A Shell serves clients built from its own version,
+  with no internet and no package repository. Downloads are named
+  peanut-<version>.* via Content-Disposition.
+- `peanut` with no arguments and no config now starts the enrollment
+  wizard instead of printing help - "download, run, answer two
+  questions" is the whole story. `peanut version` reports the product
+  version (the same one the portal names downloads after).
+- Portability fixes the Windows build forced: fsinfo split into
+  shared/posix/windows (GetVolumeInformationW on Windows), and the
+  store's statfs calls moved behind fsFreeTotal (statfs on POSIX,
+  GetDiskFreeSpaceExW on Windows). windows/386, windows/amd64,
+  linux/amd64 and linux/arm64 all build.
+- Tests: TestNutPortal pins the public page, the /nut redirect, the
+  404/405 gates, every alias's magic bytes (MZ / !<arch> / rpm), the
+  versioned download filename, and HEAD.
