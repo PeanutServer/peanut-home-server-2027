@@ -33,7 +33,7 @@ func TestOverridesFromFile(t *testing.T) {
 		c.BeaconPort != 12345 {
 		t.Fatalf("bad parse: %+v", c)
 	}
-	if c.Version() != "0.5.3" {
+	if c.Version() != "0.5.4" {
 		t.Fatalf("version = %q", c.Version())
 	}
 }
@@ -118,5 +118,25 @@ func TestPoolDrivesMigration(t *testing.T) {
 	c.SetPoolDrives(nil)
 	if c.Pool != "" || c.PoolSet() {
 		t.Fatal("empty drive list should clear the pool")
+	}
+}
+
+func TestCommitFromStamp(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "build_commit")
+	if _, ok := commitFromStamp(p); ok {
+		t.Fatal("missing stamp file should report ok=false")
+	}
+	if err := os.WriteFile(p, []byte("abc1234\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if s, ok := commitFromStamp(p); !ok || s != "abc1234" {
+		t.Fatalf("stamp = %q ok=%v", s, ok)
+	}
+	if err := os.WriteFile(p, []byte("   \n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := commitFromStamp(p); ok {
+		t.Fatal("blank stamp should report ok=false")
 	}
 }

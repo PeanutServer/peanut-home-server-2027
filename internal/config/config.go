@@ -216,7 +216,7 @@ func (c *Config) normalize() *Config {
 func (c *Config) CertsDir() string { return c.DataDir + "/certs" }
 func (c *Config) MetaPath() string { return c.DataDir + "/meta.sqlite" }
 func (c *Config) WorkDir() string  { return c.DataDir + "/work" }
-func (c *Config) Version() string  { return "0.5.3" }
+func (c *Config) Version() string  { return "0.5.4" }
 
 // Build info stamped by install.sh via -ldflags -X (see its build
 // step). "unknown" when the binary was built outside a git checkout.
@@ -225,5 +225,34 @@ var (
 	buildDir    = ""
 )
 
-func (c *Config) CommitSHA() string { return buildCommit }
+// commitFromStamp reads an install-time commit stamp file. install.sh
+// writes the checkout's HEAD to <bindir>/build_commit on every install;
+// the binary's own build-time stamp is NOT trustworthy for the update
+// check: dist/ prebuilts carry the release machine's older commit,
+// which made a fresh install look permanently "update available" on
+// boxes without a Go toolchain (reinstalling the prebuilt can never
+// re-stamp it).
+func commitFromStamp(path string) (string, bool) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "", false
+	}
+	if s := strings.TrimSpace(string(b)); s != "" {
+		return s, true
+	}
+	return "", false
+}
+
+// CommitSHA reports the git commit of the checkout this server was
+// installed from: the install-time stamp file when present, else the
+// build-time stamp.
+func (c *Config) CommitSHA() string {
+	if exe, err := os.Executable(); err == nil {
+		if s, ok := commitFromStamp(filepath.Join(filepath.Dir(exe), "build_commit")); ok {
+			return s
+		}
+	}
+	return buildCommit
+}
+
 func (c *Config) BuildDir() string  { return buildDir }

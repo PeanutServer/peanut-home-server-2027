@@ -530,10 +530,10 @@ async function checkUpdates(){
   if(b.error){el.textContent="check failed: "+b.error;el.style.color="var(--warn)";updLog(true);return}
   if(!b.commit_known){el.textContent="v"+b.version+" \u2014 built without a git stamp, cannot compare upstream";el.style.color="var(--warn)";updLog(true);return}
   if(b.update_available){
-    const up=esc(b.latest.commit.slice(0,7)),when=esc(b.latest.date||"");
-    el.innerHTML="update available: <b>"+up+"</b> ("+when+")";
+    const up=esc(b.latest.commit.slice(0,7)),when=esc(b.latest.date||""),me=esc(b.commit);
+    el.innerHTML="update available: your build "+me+" &rarr; <b>"+up+"</b> ("+when+")";
     el.style.color="var(--warn)";
-    if(confirm("Update available: "+up+" ("+when+")\n\nUpdate now?\nThe server will restart in a moment."))startUpdate();
+    if(confirm("Update available: your build "+me+" \u2192 "+up+" ("+when+")\n\nUpdate now?\nThe server will restart in a moment."))startUpdate();
   }else{
     const ahead=b.local_ahead?" \u2014 this build is ahead of upstream (local commits)":"";
     el.textContent="up to date \u2014 v"+b.version+", "+esc(b.commit)+ahead;

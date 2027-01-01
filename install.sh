@@ -20,6 +20,16 @@
 # PEANUT_ADMIN_PASS / PEANUT_DATA_DIR, or run with --yes (defaults).
 set -euo pipefail
 
+# The daemon's environment (s6/systemd units) often has no HOME at all;
+# $HOME references under set -u kill the script mid-install - the
+# self-updater hit exactly this ("install.sh: line 58/152: HOME:
+# unbound variable"). Resolve it from the passwd database before
+# anything uses it.
+if [ -z "${HOME:-}" ]; then
+  HOME="$(getent passwd "$(id -u)" 2>/dev/null | cut -d: -f6)"
+fi
+export HOME="${HOME:-/root}"
+
 # git's dubious-ownership check rejects a repo whose owner is not the
 # running user, trusting it only when SUDO_UID - whoever sudo'd into
 # the shell - matches. The daemon, cron and the self-updater run as
@@ -227,6 +237,14 @@ install -m 0755 "$BIN_DIR/peanut.tmp"  "$BIN_DIR/peanut"
 install -m 0755 "$BIN_DIR/poolctl.tmp" "$BIN_DIR/poolctl"
 install -m 0755 "$BIN_DIR/peanut" /usr/local/bin/peanut
 rm -f "$BIN_DIR/peanutd.tmp" "$BIN_DIR/peanut.tmp" "$BIN_DIR/poolctl.tmp"
+# Stamp the checkout's HEAD next to the binary. The update check
+# compares THIS against upstream - not the binary's build-time stamp,
+# which on dist/ prebuilts names the release machine's older commit.
+# That mismatch made a fresh install look permanently "update
+# available" on boxes without a Go toolchain, where reinstalling the
+# same prebuilt can never re-stamp it.
+git -C "$SRC_DIR" rev-parse --short HEAD >"$BIN_DIR/build_commit" 2>/dev/null \
+  || echo unknown >"$BIN_DIR/build_commit"
 # The plain-HTTP listener (:80) binds a privileged port - grant the
 # capability on the binary so it can bind even unprivileged. Best
 # effort: on filesystems without xattr support the daemon logs it and
