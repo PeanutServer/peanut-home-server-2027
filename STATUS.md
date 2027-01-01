@@ -1,5 +1,40 @@
 # Peanut Home Server 2027 - STATUS
 
+## 2027-01-01 03:15 UTC - v0.5.5: Settings area layout fix (disjointed kv grid)
+
+User report: the latest update made the Settings area on the webpage
+"disjointed and wonky".
+
+Root cause: commit e44c210 ('Storage Full Alert set at N%') added a
+third element - `<span class="k">%</span>` - to the FIRST row of the
+Settings `.kv` block. `.kv` is a strict 2-column grid
+(`grid-template-columns:170px 1fr`): every label must be followed by
+exactly ONE value cell. The extra cell shifted every subsequent row
+one cell: "%" landed in the label column, "LAN beacon" moved into the
+value column, and Beacon port / Browser pairing were all misaligned.
+(The Overview `.kv` was fine - its rows each wrap the value in a span.)
+
+Fix: wrap the hwm input + "%" in ONE value cell:
+`<span class="k">Storage Full Alert set at</span><span><input ...> %</span>`
+- restores 2-cell parity. No JS change needed (the s-hwm id is
+untouched; load/save conversions from e44c210 kept as-is).
+
+Verified live (dev box, 0.5.5 over HTTP): logged in, Settings card
+audited in the browser - 8 cells = 4 clean rows, labels at x=0 /
+values at x=480; values load (hwm 90, beacon on, port 9466, drive row
+with usage stats); the Browser-pairing row is display:none in HTTP
+mode (intentional, tlsMode=false), not a layout bug.
+
+Version bumped 0.5.4 -> 0.5.5 (config.go + config_test.go pin, same
+commit). Tests: 99 RUN lines, all packages ok. Fingerprint scan clean.
+Deployed via .new+mv swap to /opt/peanut (+ /usr/local/bin/peanut),
+backup /var/backups/peanut-pre055-20270101-031315, s6-svc -r, build_commit
+re-stamped to the fix commit.
+
+Lesson (recorded in the skill too): any future edit inside a `.kv`
+block must keep exactly 2 cells per row - wrap multi-part values in a
+single <span> value cell, never add a sibling cell.
+
 ## 2027-01-01 01:30 UTC - darker blue theme + mascot hero at the top
 
 User asked for a darker blue webpage and the mascot "at the top on
