@@ -241,6 +241,12 @@ func enrollAttempt(client *http.Client, serverURL, caFile, name, token, csrB64 s
 			fmt.Println("  mTLS identity saved (client.crt + client.key) — every call now presents it")
 		}
 	}
+	// Enrollment is half the job: the Shell's admin panel is where
+	// this nut's backup schedule and settings live. Point the user
+	// straight at it so the wizard never dead-ends on a CLI line.
+	fmt.Println()
+	fmt.Println("To configure backup for this Nut to your secure Shell, log in to")
+	fmt.Println("your admin panel on the Shell at " + serverURL)
 }
 
 // saveClientCert writes the Shell-signed client cert and its key beside
