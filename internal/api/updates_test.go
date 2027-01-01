@@ -135,3 +135,70 @@ func TestLsRemoteHeadEdges(t *testing.T) {
 		t.Fatalf("non-repo dir: %q", got)
 	}
 }
+
+// TestLocalAheadOf: a build whose commit CONTAINS the upstream head is
+// ahead of upstream (unpushed local commits), not behind it - the check
+// must not claim an update forever.
+func TestLocalAheadOf(t *testing.T) {
+	dir := t.TempDir()
+	git := func(args ...string) string {
+		out, err := exec.Command("git", append([]string{"-c", "safe.directory=" + dir}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	run := func(args ...string) {
+		if out, err := exec.Command("git", append([]string{"-c", "safe.directory=" + dir}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	run("-C", dir, "init", "-b", "main", ".")
+	run("-C", dir, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "--allow-empty", "-m", "first")
+	first := git("-C", dir, "rev-parse", "HEAD")
+	run("-C", dir, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "--allow-empty", "-m", "second")
+	second := git("-C", dir, "rev-parse", "HEAD")
+
+	if !localAheadOf(dir, first, second) {
+		t.Error("a build containing the upstream head should count as ahead")
+	}
+	if localAheadOf(dir, second, first) {
+		t.Error("a build behind upstream should not count as ahead")
+	}
+	if localAheadOf("", first, second) {
+		t.Error("no repo dir: cannot be ahead")
+	}
+	if localAheadOf(dir, "deadbeefdeadbeef", second) {
+		t.Error("an unfetched upstream object: cannot be ahead")
+	}
+	if localAheadOf(dir, first, "unknown") {
+		t.Error("an unstamped build: cannot be ahead")
+	}
+}
+
+// TestUpdateLogEndpoint: the Updates section shows the tail of
+// update.log whenever a check or an update fails. The endpoint is
+// admin-gated; a missing log is an empty tail, not an error.
+func TestUpdateLogEndpoint(t *testing.T) {
+	pool := t.TempDir()
+	s, _, _ := newTestServer(t, pool)
+	admin := setupShell(t, s, pool)
+
+	if code, _ := do(t, s, "GET", "/api/update/log", "", ""); code != http.StatusUnauthorized {
+		t.Fatalf("anon: %d", code)
+	}
+	code, body := do(t, s, "GET", "/api/update/log", "", admin)
+	if code != http.StatusOK {
+		t.Fatalf("log: %d %s", code, body)
+	}
+	if !strings.Contains(body, `"log":""`) {
+		t.Fatalf("expected an empty log tail: %s", body)
+	}
+	if err := os.WriteFile(s.updateLogPath(), []byte("line one\nupdate complete (now abc1234)\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, body = do(t, s, "GET", "/api/update/log", "", admin)
+	if code != http.StatusOK || !strings.Contains(body, "update complete") {
+		t.Fatalf("log tail missing: %d %s", code, body)
+	}
+}

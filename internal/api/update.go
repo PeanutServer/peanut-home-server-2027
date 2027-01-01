@@ -124,6 +124,28 @@ func (s *Server) writeUpdateMarker(m updateMarker) error {
 	return os.WriteFile(s.updateMarkerPath(), b, 0o644)
 }
 
+// updateLogTail returns the tail of the update log for the Settings UI:
+// the last n lines, capped at 32 KiB so a multi-MB log from a failing
+// update loop does not travel to the browser whole. A missing or empty
+// log is not an error - the UI says so itself.
+func updateLogTail(path string, n int) map[string]any {
+	out := map[string]any{"path": path, "log": ""}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return out
+	}
+	const maxBytes = 32 << 10
+	if len(data) > maxBytes {
+		data = data[len(data)-maxBytes:]
+	}
+	lines := strings.Split(string(data), "\n")
+	if len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+	out["log"] = strings.Join(lines, "\n")
+	return out
+}
+
 // validRepoDir: a directory is a usable update source only if it still
 // holds install.sh.
 func validRepoDir(dir string) string {
@@ -169,6 +191,43 @@ func lsRemoteHead(dir, remote string) string {
 		return f[0]
 	}
 	return ""
+}
+
+// setUpdateAvailable fills update_available, downgrading it to false when
+// the local checkout already contains everything upstream has: a tree
+// with unpushed local commits is AHEAD of upstream, not behind, and
+// "update" would re-pull the same tree forever. local_ahead records
+// that case so the UI can explain it instead of crying wolf.
+func (s *Server) setUpdateAvailable(body map[string]any, commit, upstream string) {
+	avail := updateAvailable(commit, upstream)
+	if avail && localAheadOf(s.resolveRepoDir(), upstream, commit) {
+		avail = false
+		body["local_ahead"] = true
+	}
+	body["update_available"] = avail
+}
+
+// localAheadOf reports whether upstream is an ancestor of the build's
+// commit, using the local checkout's git - with the same safe.directory
+// trick lsRemoteHead uses, so a root-run daemon can read a user-owned
+// tree. When it cannot be told (no repo, object not fetched, git
+// errors) it returns false: the caller keeps the conservative
+// "update available" answer.
+func localAheadOf(repoDir, upstream, commit string) bool {
+	if repoDir == "" || upstream == "" || commit == "" || commit == "unknown" {
+		return false
+	}
+	git := func(args ...string) bool {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		full := append([]string{"-c", "safe.directory=" + repoDir, "-C", repoDir}, args...)
+		cmd := exec.CommandContext(ctx, "git", full...)
+		return cmd.Run() == nil
+	}
+	if !git("cat-file", "-e", upstream+"^{commit}") {
+		return false
+	}
+	return git("merge-base", "--is-ancestor", upstream, commit)
 }
 
 // resolveRepoDir finds the source tree to update from: the repo_dir

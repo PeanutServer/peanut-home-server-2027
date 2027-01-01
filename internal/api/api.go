@@ -382,7 +382,7 @@ func (s *Server) checkForUpdates() map[string]any {
 	if apiErr == nil {
 		body["check"] = "github-api"
 		body["latest"] = map[string]any{"commit": sha, "date": date}
-		body["update_available"] = updateAvailable(commit, sha)
+		s.setUpdateAvailable(body, commit, sha)
 		return body
 	}
 	// Private-repo fallback: the anonymous GitHub API 404s on a
@@ -391,7 +391,7 @@ func (s *Server) checkForUpdates() map[string]any {
 	if s2 := lsRemoteHead(s.resolveRepoDir(), "origin"); s2 != "" {
 		body["check"] = "git"
 		body["latest"] = map[string]any{"commit": s2, "date": ""}
-		body["update_available"] = updateAvailable(commit, s2)
+		s.setUpdateAvailable(body, commit, s2)
 		return body
 	}
 	body["error"] = apiErr.Error()
@@ -631,6 +631,20 @@ func (s *Server) routes() {
 	// pulls/reinstalls/restarts and the UI polls the status marker.
 	s.mux.HandleFunc("/api/update", s.handleUpdateStart)
 	s.mux.HandleFunc("/api/update/status", s.handleUpdateStatus)
+	s.mux.HandleFunc("/api/update/log", func(w http.ResponseWriter, r *http.Request) {
+		// Tail of update.log: the record of "what just went wrong" that
+		// the Updates section at the bottom of Settings shows whenever
+		// a check or an update fails. Admin-only, like the updater.
+		if r.Method != http.MethodGet {
+			http.Error(w, "method", http.StatusMethodNotAllowed)
+			return
+		}
+		if !s.isAdmin(r) {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "not logged in"})
+			return
+		}
+		writeJSON(w, http.StatusOK, updateLogTail(s.updateLogPath(), 80))
+	})
 
 	s.mux.HandleFunc("/api/settings", func(w http.ResponseWriter, r *http.Request) {
 		// GET: storage-pool + daemon settings. POST: change them
