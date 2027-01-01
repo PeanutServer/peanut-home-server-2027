@@ -57,14 +57,23 @@ run_install(){ # $1 = source tree. Stock installs run the daemon as root;
 log "update started (running ${FROM})"
 if [ -n "$REPO" ] && [ -f "$REPO/install.sh" ] && [ -d "$REPO/.git" ]; then
   log "pulling origin/main in $REPO"
-  git -c safe.directory="$REPO" -C "$REPO" pull --ff-only origin main || fail "git pull failed - offline, or the tree has local commits; see this log"
+  git -c safe.directory="$REPO" -C "$REPO" pull --ff-only origin main || {
+    # A failed pull is either the server being unreachable (DNS, offline)
+    # or local commits blocking the fast-forward. Probe the remote with
+    # the same credentials to tell the admin which happened.
+    if git -c safe.directory="$REPO" -C "$REPO" ls-remote origin refs/heads/main >/dev/null 2>&1; then
+      fail "git pull failed - the tree has local commits; see this log"
+    else
+      fail "could not contact the update server (DNS or offline?); see this log"
+    fi
+  }
   log "running install.sh from $REPO"
   run_install "$REPO" || fail "install.sh failed - see this log"
   NEW=$(git -c safe.directory="$REPO" -C "$REPO" rev-parse --short HEAD 2>/dev/null || echo unknown)
 else
   T=$(mktemp -d) || fail "mktemp failed"
   log "downloading main tarball from GitHub"
-  curl -fsSL "https://codeload.github.com/PeanutServer/peanut-home-server-2027/tar.gz/refs/heads/main" | tar -xz -C "$T" || fail "tarball download failed"
+  curl -fsSL "https://codeload.github.com/PeanutServer/peanut-home-server-2027/tar.gz/refs/heads/main" | tar -xz -C "$T" || fail "could not contact the update server (DNS or offline?); tarball download failed"
   D=$(find "$T" -maxdepth 1 -mindepth 1 -type d | head -1)
   [ -n "$D" ] && [ -f "$D/install.sh" ] || fail "tarball did not contain install.sh"
   log "running install.sh from the downloaded tree"

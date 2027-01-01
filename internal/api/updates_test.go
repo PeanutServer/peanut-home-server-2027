@@ -127,6 +127,38 @@ func TestUpdatesPrivateRepoFallback(t *testing.T) {
 	}
 }
 
+// TestUpdatesContactFailed: when the update server cannot be reached
+// at all (DNS down, offline, firewall), the check must say so -
+// contact_failed in the API, which the UI renders as "Could not
+// contact update server" - instead of a bare error or a false
+// "up to date".
+func TestUpdatesContactFailed(t *testing.T) {
+	orig := githubCommitsURL
+	// Connection refused on port 1: nothing listening, the same shape
+	// of failure a dead DNS lookup produces - no server to reach.
+	githubCommitsURL = "http://127.0.0.1:1/commits"
+	t.Cleanup(func() { githubCommitsURL = orig })
+
+	pool := t.TempDir()
+	s, _, _ := newTestServer(t, pool)
+	admin := setupShell(t, s, pool)
+	// No repo_dir marker and no stamped build: the git fallback has
+	// nothing to talk to either, so both paths fail.
+	code, body := do(t, s, "GET", "/api/updates", "", admin)
+	if code != http.StatusOK {
+		t.Fatalf("updates: %d %s", code, body)
+	}
+	if !strings.Contains(body, `"contact_failed":true`) {
+		t.Fatalf("expected contact_failed: %s", body)
+	}
+	if !strings.Contains(body, `"error":`) {
+		t.Fatalf("expected the raw error alongside the flag: %s", body)
+	}
+	if strings.Contains(body, `"update_available":true`) {
+		t.Fatalf("an unreachable server must not claim an update: %s", body)
+	}
+}
+
 func TestLsRemoteHeadEdges(t *testing.T) {
 	if got := lsRemoteHead("", "origin"); got != "" {
 		t.Fatalf("empty dir: %q", got)

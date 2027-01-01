@@ -407,6 +407,11 @@ func (s *Server) checkForUpdates() map[string]any {
 		return body
 	}
 	body["error"] = apiErr.Error()
+	// contact_failed marks "neither GitHub nor the checkout's git
+	// credentials could reach the update server" (DNS down, offline,
+	// firewall) so the UI can show "Could not contact update server"
+	// instead of raw Go error text.
+	body["contact_failed"] = true
 	return body
 }
 
