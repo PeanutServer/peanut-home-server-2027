@@ -122,7 +122,7 @@
       <div class="step"><span class="n">1</span><b>Name your Shell &amp; create the admin login</b></div>
       <label>Shell name (what you'll call it in the tray and dashboard)</label>
       <input type="text" id="w-shell" placeholder="e.g. Home Shell" maxlength="40">
-      <label>Shell number <span style="font-weight:400;color:var(--dim)">(if your business runs more than one Peanut Shell, number them 1, 2, ... so you can tell them apart)</span></label>
+      <label>If you have other Shells on your network, they will need distinct numbers. What would you like to number this Shell? <span style="font-weight:400;color:var(--dim)">(If you only have 1 server, the default 1 is fine.)</span></label>
       <input type="number" id="w-shnum" min="1" max="9999" value="1" style="max-width:120px">
       <label>Admin login</label>
       <input type="text" id="w-user" placeholder="e.g. root" autocomplete="username">
@@ -280,7 +280,7 @@
           <label style="display:inline;margin:0"><input type="checkbox" id="s-beacon"> broadcast presence (UDP 9466)</label>
         </span>
         <span class="k">Beacon port</span><input type="number" id="s-bport" min="1" max="65535" style="max-width:120px">
-        <span class="k">Shell number</span><span><input type="number" id="s-shnum" min="1" max="9999" style="max-width:120px"> <span style="color:var(--dim);font-size:12px">numbers this Shell so you can tell it apart from other Shells</span></span>
+        <span class="k">Shell number</span><span><input type="number" id="s-shnum" min="1" max="9999" style="max-width:120px"> <span style="color:var(--dim);font-size:12px">if you have other Shells on your network, they will need distinct numbers</span></span>
         <span class="k" id="s-pair-k">Browser pairing</span><span id="s-pair-v">
           <span id="s-paircode" style="font-family:ui-monospace,monospace">–</span>
           <button class="ghost" style="margin:0 0 0 10px;padding:3px 10px;font-size:13px" onclick="showPairCode()">Show</button>

@@ -39,7 +39,7 @@ func TestOverridesFromFile(t *testing.T) {
 	if c.ShellNumber != 7 {
 		t.Fatalf("ShellNumber = %d, want 7", c.ShellNumber)
 	}
-	if c.Version() != "0.5.7" {
+	if c.Version() != "0.5.8" {
 		t.Fatalf("version = %q", c.Version())
 	}
 }
